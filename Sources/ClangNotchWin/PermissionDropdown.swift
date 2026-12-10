@@ -7,7 +7,7 @@ import WinSDK
 /// Text that isn't shown whole can't be allowed here: the notch can't scroll it yet.
 extension Pill {
     private static let claude = (230.0, 102.0, 25.0)
-    private static let warning = (255.0, 107.0, 92.0)
+    static let warning = (255.0, 107.0, 92.0)
     private static let bodyTop = 32.0 + 6
     private static let toolRow = 18.0
     private static let riskRow = 22.0
@@ -205,10 +205,10 @@ extension Pill {
     }
 
     /// SF Symbols' "exclamationmark.triangle.fill", 11 pt: a warm triangle with the mark cut out.
-    private func warningGlyph(x: Double, y: Double) {
+    func warningGlyph(x: Double, y: Double, rgb: (Double, Double, Double) = Pill.warning) {
         let s = scale
         let top = ((x + 5.5) * s, (y - 5) * s), left = (x * s, (y + 4.5) * s), right = ((x + 11) * s, (y + 4.5) * s)
-        paint(x - 1, y - 6, 13, 12, rgb: Self.warning) { px, py in
+        paint(x - 1, y - 6, 13, 12, rgb: rgb) { px, py in
             func side(_ a: (Double, Double), _ b: (Double, Double)) -> Double {
                 let ex = b.0 - a.0, ey = b.1 - a.1, length = (ex * ex + ey * ey).squareRoot()
                 return ((px - a.0) * ey - (py - a.1) * ex) / length

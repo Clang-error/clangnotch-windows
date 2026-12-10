@@ -77,6 +77,7 @@ var labelPace = LabelPace()
 
 let claude = ClaudeWatcher()
 let hookServer = HookServer()
+let claudeUsage = ClaudeUsage()
 let permissions = PermissionQueue()
 let questions = QuestionQueue()
 
@@ -130,6 +131,17 @@ func demoRows(_ input: ClosedWingInput) -> [SessionRow] {
         SessionRow(id: "notch", name: "clangnotch-windows", model: "Opus 5.5", app: "VS Code",
                    activity: "Pill draws the shared wing layout", working: false),
     ]
+}
+
+/// The demo's limits: a 5-hour window at an easy pace and a weekly one heading for its cap.
+func demoLimits(_ now: Date) -> ClaudeLimits {
+    func cell(_ period: String, percent: Double, left: TimeInterval, rate: Double) -> LimitCell {
+        let forecast = UsagePaceRules.forecast(percent: percent, rate: rate, remaining: left)
+        return LimitCell(period: period, percent: percent, resetsAt: now.addingTimeInterval(left), blocked: false,
+                         forecast: forecast, projected: min(percent + rate * left, 100) / 100)
+    }
+    return ClaudeLimits(five: cell(L("5시간", "5h"), percent: 42, left: 2 * 3_600 + 240, rate: 6.0 / 3_600),
+                        week: cell(L("주간", "Weekly"), percent: 71, left: 2 * 86_400 + 5 * 3_600, rate: 1.2 / 3_600))
 }
 
 /// `--trace` writes each change of what the wings and the session rows show to
@@ -319,6 +331,7 @@ while true {
                     permissions.receive(held, now: now)
                 }
             }
+            claudeUsage.poll(now: now)
             questions.poll(now: now) { claude.asking(in: $0) }
             permissions.poll(now: now) { claude.toolLanded(in: $0.sessionId, tool: $0.toolName, since: $0.receivedAt) }
             updateDropdown(now: now)
@@ -336,6 +349,7 @@ while true {
         // The Mac glows for work really going on, and not while Done shows.
         pill.glows = input.claude.isWorking && input.done == nil
         pill.sessions = demo ? demoRows(input) : claude.rows
+        pill.limits = demo ? demoLimits(now) : claudeUsage.limits(now: now)
         record(pill.sessions, now: now)
     }
     let dt = min(now.timeIntervalSince(lastFrame), 1.0 / 20)

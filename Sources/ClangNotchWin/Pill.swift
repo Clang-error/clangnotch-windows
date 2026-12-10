@@ -93,6 +93,8 @@ final class Pill {
     private var opennessVelocity = 0.0
     /// What the open notch lists, set by the caller.
     var sessions: [SessionRow] = []
+    /// The 한도 card's Claude row, set by the caller; nil until the limits are read.
+    var limits: ClaudeLimits?
     /// The cursor, in screen pixels, set by the caller.
     var cursor = POINT()
 
@@ -177,7 +179,7 @@ final class Pill {
         WinText.rescale(Double(now) / 96)
         windowWidth = Int((720 * scale).rounded())
         // Room for the open notch or a dropdown and its spring's overshoot.
-        height = Int(((max(Self.openHeight(rows: Self.maxRows), Self.peekMaxHeight) * 1.08 + Self.glowReach) * scale).rounded())
+        height = Int(((max(Self.openHeight(rows: Self.maxRows, limits: true), Self.peekMaxHeight) * 1.08 + Self.glowReach) * scale).rounded())
         guard let (made, bits) = Pill.dib(dc: screenDC, width: windowWidth, height: height) else { return true }
         SelectObject(memDC, made)
         if let bitmap { DeleteObject(bitmap) }

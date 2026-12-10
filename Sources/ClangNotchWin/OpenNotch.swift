@@ -15,7 +15,8 @@ struct SessionRow: Equatable {
 }
 
 /// The open notch, drawn into the same body as the wings: the header (the state, how many
-/// sessions, quit) and the sessions' card, the Mac's 에이전트 탭 cut to what Windows reads yet.
+/// sessions, quit), the 한도 card and the sessions' card, the Mac's 에이전트 탭 cut to what
+/// Windows reads yet.
 /// Sizes in DIPs, the Mac's points.
 extension Pill {
     /// The body's width between its top corners (the Mac's 600 pt frame less its 19 pt corners).
@@ -23,15 +24,25 @@ extension Pill {
     static let maxRows = 6
     private static let pad = 16.0
     private static let headerMid = 22.0
-    private static let sectionMid = 58.0
-    private static let cardTop = 72.0
+    private static let headerBottom = 44.0
+    /// A section's title sits this far under its top, its card this far.
+    private static let titleMid = 14.0
+    private static let cardOffset = 28.0
+    private static let sectionGap = 6.0
     private static let rowHeight = 54.0
+    private static let limitsHeight = 95.0
 
-    static func openHeight(rows: Int) -> Double {
-        rows == 0 ? 44 : cardTop + Double(min(rows, maxRows)) * rowHeight + pad
+    /// Where the sessions' section starts: under the 한도 card when there is one.
+    private static func sessionsTop(limits: Bool) -> Double {
+        limits ? headerBottom + cardOffset + limitsHeight + sectionGap : headerBottom
     }
 
-    var openHeight: Double { Self.openHeight(rows: sessions.count) }
+    static func openHeight(rows: Int, limits: Bool) -> Double {
+        guard rows > 0 else { return limits ? headerBottom + cardOffset + limitsHeight + pad : headerBottom }
+        return sessionsTop(limits: limits) + cardOffset + Double(min(rows, maxRows)) * rowHeight + pad
+    }
+
+    var openHeight: Double { Self.openHeight(rows: sessions.count, limits: limits != nil) }
 
     private var openLeft: Double { Double(windowWidth) / 2 / scale - Self.openWidth / 2 }
 
@@ -72,15 +83,22 @@ extension Pill {
         roundRect(quit.x, quit.y, quit.w, quit.h, radius: 13, fill: (Pill.white, 0.05), stroke: (Pill.white, 0.22))
         powerGlyph(x: quit.x + quit.w / 2, y: Self.headerMid)
 
+        if let limits {
+            text(L("한도", "Limits"), .ui(.semibold), size: 12, x: left + 6, clip: 200, y: Self.headerBottom + Self.titleMid,
+                 rgb: Pill.white, alpha: 0.55)
+            draw(limits, left: left, right: right, top: Self.headerBottom + Self.cardOffset)
+        }
+
         guard !sessions.isEmpty else { opacity = 1; return }
 
         // 세션: one card, a row per session.
-        text(L("세션", "Sessions"), .ui(.semibold), size: 12, x: left + 6, clip: 200, y: Self.sectionMid, rgb: Pill.white, alpha: 0.55)
+        let sectionTop = Self.sessionsTop(limits: limits != nil), cardTop = sectionTop + Self.cardOffset
+        text(L("세션", "Sessions"), .ui(.semibold), size: 12, x: left + 6, clip: 200, y: sectionTop + Self.titleMid, rgb: Pill.white, alpha: 0.55)
         let rows = Array(sessions.prefix(Self.maxRows))
         let cardHeight = Double(rows.count) * Self.rowHeight
-        roundRect(left, Self.cardTop, right - left, cardHeight, radius: 14, fill: (Pill.white, 0.06), stroke: (Pill.white, 0.1))
+        roundRect(left, cardTop, right - left, cardHeight, radius: 14, fill: (Pill.white, 0.06), stroke: (Pill.white, 0.1))
         for (index, row) in rows.enumerated() {
-            let top = Self.cardTop + Double(index) * Self.rowHeight
+            let top = cardTop + Double(index) * Self.rowHeight
             if index > 0 { roundRect(left + 14, top, right - left - 28, 1 / scale, radius: 0, fill: (Pill.white, 0.08), stroke: nil) }
             draw(row, left: left, right: right, top: top)
         }
