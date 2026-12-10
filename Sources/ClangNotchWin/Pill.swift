@@ -1,6 +1,12 @@
 import Foundation
 import WinSDK
 
+/// What the pill shows: nothing, or a label with the time the turn has run.
+struct AgentActivity: Equatable {
+    var label: String
+    var since: Date
+}
+
 /// Gray coverage of a string drawn by GDI, white on black, so it can be laid on the pill in
 /// any colour and opacity.
 struct TextMask {

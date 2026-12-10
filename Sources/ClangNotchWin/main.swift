@@ -17,6 +17,36 @@ func demoActivity(_ t: Double, start: Date) -> AgentActivity? {
     return steps[Int(t / 2.5) % steps.count].map { AgentActivity(label: $0, since: start) }
 }
 
+/// What the Claude sessions say, in the order the Mac wing says it: Done for 3 s after a turn
+/// ends, then a running tool, a question waiting, or thinking.
+func claudeActivity(_ watcher: ClaudeWatcher, now: Date) -> AgentActivity? {
+    if let done = watcher.lastDone, now.timeIntervalSince(done.at) < 3 {
+        return AgentActivity(label: "Done", since: done.at.addingTimeInterval(-(done.turn.elapsed ?? 0)))
+    }
+    guard let state = watcher.current else { return nil }
+    let since = state.turnStartTime ?? state.lastUpdateTime ?? now
+    if let tool = state.activeTools.first { return AgentActivity(label: tool.displayName, since: since) }
+    if state.isAwaitingInput { return AgentActivity(label: "Question", since: since) }
+    return AgentActivity(label: "Thinking", since: since)
+}
+
+let claude = ClaudeWatcher()
+
+/// `--trace` writes each change of what the pill shows to %TEMP%\clangnotch-trace.log, to check
+/// the readers without looking at the screen.
+let trace: FileHandle? = {
+    guard CommandLine.arguments.contains("--trace") else { return nil }
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("clangnotch-trace.log")
+    FileManager.default.createFile(atPath: url.path, contents: nil)
+    return try? FileHandle(forWritingTo: url)
+}()
+var traced: String?
+func record(_ activity: AgentActivity?, now: Date) {
+    guard let trace, activity?.label != traced else { return }
+    traced = activity?.label
+    let line = "\(ISO8601DateFormatter().string(from: now)) \(activity?.label ?? "-")\n"
+    trace.write(Data(line.utf8))
+}
 let launched = Date()
 var lastPoll = Date.distantPast
 var lastFrame = Date()
@@ -30,7 +60,10 @@ while true {
     let now = Date()
     if now.timeIntervalSince(lastPoll) >= 0.5 {
         lastPoll = now
-        pill.show(demo ? demoActivity(now.timeIntervalSince(launched), start: launched) : ClaudeTranscriptProbe.current(now: now), now: now)
+        if !demo { claude.poll(now: now) }
+        let activity = demo ? demoActivity(now.timeIntervalSince(launched), start: launched) : claudeActivity(claude, now: now)
+        record(activity, now: now)
+        pill.show(activity, now: now)
     }
     let dt = min(now.timeIntervalSince(lastFrame), 1.0 / 20)
     lastFrame = now
