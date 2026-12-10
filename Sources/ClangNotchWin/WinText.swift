@@ -4,7 +4,8 @@ import WinSDK
 /// Text for the pill, in the display's pixels. Sizes elsewhere are in DIPs, the Mac's points:
 /// one DIP is `scale` pixels.
 enum WinText {
-    enum Face { case ui(ClosedWingMetrics.Weight?), mono }
+    /// `bold` is only for the 질문 드롭다운's question, the wing layout's weights going no further than semibold.
+    enum Face { case ui(ClosedWingMetrics.Weight?), bold, mono }
 
     /// Pixels per DIP, set by the pill from its display.
     private(set) static var scale = 1.0
@@ -25,6 +26,7 @@ enum WinText {
         let mask: TextMask
         switch face {
         case .mono: mask = TextMask(text, mono: true, weight: 400, sizePx: size * scale)
+        case .bold: mask = TextMask(text, mono: false, weight: 700, sizePx: size * scale)
         case .ui(let weight):
             mask = TextMask(text, mono: false, weight: weight == .semibold ? 600 : weight == .medium ? 500 : 400,
                             sizePx: size * scale)

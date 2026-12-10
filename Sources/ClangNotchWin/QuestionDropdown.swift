@@ -1,0 +1,235 @@
+import Foundation
+import WinSDK
+
+/// The Mac's 질문 드롭다운 (`QuestionOptionsView` under `questionHeader`), as wide as the open
+/// notch: Claude and the session's chips beside the notch, then one question at a time with its
+/// options; a single pick goes on by itself, a multi-select one with 다음 or 보내기. Typing an
+/// answer of one's own stays in Claude's picker.
+extension Pill {
+    private static let orange = (255.0, 149.0, 0.0)
+    private static let questionTop = 32.0 + 8
+    private static let groupLine = 14.0
+    private static let questionLine = 19.0
+    private static let labelLine = 17.0
+    private static let descriptionLine = 15.0
+    private static let footerHeight = 28.0
+
+    struct QuestionLayout {
+        var question: [String]
+        /// Per option: the label and its description's lines.
+        var options: [(label: [String], description: [String])]
+    }
+
+    var questionLeft: Double { Double(windowWidth) / 2 / scale - Self.openWidth / 2 + 16 }
+    var questionRight: Double { Double(windowWidth) / 2 / scale + Self.openWidth / 2 - 16 }
+    private var questionClose: (x: Double, y: Double, w: Double, h: Double) { (questionRight - 22, 16 - 11, 22, 22) }
+
+    private func layouts(_ notice: QuestionNotice) -> [QuestionLayout] {
+        if let kept = questionLines, kept.notice === notice, kept.scale == scale { return kept.layouts }
+        let width = questionRight - questionLeft
+        let inner = width - 24 - 12 - 8
+        let layouts = notice.questions.map { question in
+            QuestionLayout(
+                question: WinText.wrap(question.question, .bold, size: 14.5, width: width, lines: 3),
+                options: question.options.map { option in
+                    (WinText.wrap(option.label, .ui(.medium), size: 13, width: inner, lines: 2),
+                     option.description.isEmpty ? [] : WinText.wrap(option.description, .ui(nil), size: 12, width: inner, lines: 2))
+                })
+        }
+        questionLines = (notice, scale, layouts)
+        return layouts
+    }
+
+    private static func optionHeight(_ option: (label: [String], description: [String])) -> Double {
+        16 + Double(option.label.count) * labelLine
+            + (option.description.isEmpty ? 0 : 2 + Double(option.description.count) * descriptionLine)
+    }
+
+    private func blockHeight(_ question: AgentInputQuestion, _ layout: QuestionLayout) -> Double {
+        (question.multiSelect ? Self.groupLine + 4 : 0) + Double(layout.question.count) * Self.questionLine
+            + 8 + 1 + 8 + layout.options.map(Self.optionHeight).reduce(0, +) + Double(layout.options.count - 1) * 5
+    }
+
+    /// Sized once for the tallest question, and no taller than the open notch at its most.
+    func questionHeight(_ notice: QuestionNotice) -> Double {
+        let tallest = zip(notice.questions, layouts(notice)).map { blockHeight($0, $1) }.max() ?? 0
+        return min(Self.questionTop + tallest + 10 + Self.footerHeight + 12, Self.openHeight(rows: Self.maxRows))
+    }
+
+    private func footerTop(_ notice: QuestionNotice) -> Double { questionHeight(notice) - 12 - Self.footerHeight }
+
+    private func optionBoxes(_ notice: QuestionNotice) -> [(x: Double, y: Double, w: Double, h: Double)] {
+        let question = notice.questions[notice.step], layout = layouts(notice)[notice.step]
+        var y = Self.questionTop + (question.multiSelect ? Self.groupLine + 4 : 0)
+            + Double(layout.question.count) * Self.questionLine + 8 + 1 + 8
+        let limit = footerTop(notice) - 10
+        var boxes: [(x: Double, y: Double, w: Double, h: Double)] = []
+        for option in layout.options {
+            let h = Self.optionHeight(option)
+            guard y + h <= limit else { break }
+            boxes.append((questionLeft, y, questionRight - questionLeft, h))
+            y += h + 5
+        }
+        return boxes
+    }
+
+    private func backBox(_ notice: QuestionNotice) -> (x: Double, y: Double, w: Double, h: Double)? {
+        guard notice.step > 0 else { return nil }
+        let w = Double(WinText.width(L("이전", "Back"), .ui(.semibold), size: 12)) + 9 + 4 + 20
+        return (questionLeft, footerTop(notice), w, Self.footerHeight)
+    }
+
+    private func goBox(_ notice: QuestionNotice, title: String) -> (x: Double, y: Double, w: Double, h: Double) {
+        let w = Double(WinText.width(title, .ui(.semibold), size: 12.5)) + 13 + 5 + 28
+        return (questionRight - w, footerTop(notice), w, Self.footerHeight)
+    }
+
+    private func nextBox(_ notice: QuestionNotice, before go: (x: Double, y: Double, w: Double, h: Double))
+        -> (x: Double, y: Double, w: Double, h: Double)? {
+        guard notice.questions[notice.step].multiSelect else { return nil }
+        let w = Double(WinText.width(nextTitle(notice), .ui(.semibold), size: 12)) + 28
+        return (go.x - 8 - w, footerTop(notice), w, Self.footerHeight)
+    }
+
+    private func nextTitle(_ notice: QuestionNotice) -> String {
+        notice.step == notice.questions.count - 1 ? L("보내기", "Send") : L("다음", "Next")
+    }
+
+    private func nextReady(_ notice: QuestionNotice) -> Bool {
+        notice.picks[notice.step]?.isEmpty == false && (notice.step < notice.questions.count - 1 || notice.canSend)
+    }
+
+    func questionHit(_ notice: QuestionNotice, x: Double, y: Double) -> DropdownHit? {
+        if Self.inside(questionClose, x, y) { return .close }
+        let go = goBox(notice, title: notice.goTitle)
+        if Self.inside(go, x, y) { return .terminal }
+        if let next = nextBox(notice, before: go), Self.inside(next, x, y), nextReady(notice) { return .next }
+        if let back = backBox(notice), Self.inside(back, x, y) { return .back }
+        for (index, box) in optionBoxes(notice).enumerated() where Self.inside(box, x, y) { return .option(index) }
+        return nil
+    }
+
+    func drawQuestion(_ notice: QuestionNotice, alpha: Double, now: Date) {
+        let goTitle = notice.goTitle
+        let age = now.timeIntervalSince(peekShownAt)
+        func popIn(_ delay: Double) -> Double { alpha * min(1, max(0, (age - delay) / 0.3)) }
+        let question = notice.questions[notice.step], layout = layouts(notice)[notice.step]
+
+        // Claude and where it asks from, either side of the notch; ✕ leaves it to Claude's picker.
+        opacity = popIn(0)
+        draw(AgentIcon.claude, x: questionLeft + 6.5, y: 16, size: 13)
+        let name = "Claude", nameWidth = Double(WinText.width(name, .ui(.semibold), size: 11.5))
+        text(name, .ui(.semibold), size: 11.5, x: questionLeft + 19, clip: nameWidth + 2, y: 16, rgb: Pill.white, alpha: 0.5)
+        var x = questionLeft + 19 + nameWidth + 6
+        let close = questionClose
+        for chip in [notice.label.title ?? "", notice.label.folder] where !chip.isEmpty {
+            let room = close.x - 8 - x - 12
+            guard room > 20 else { break }
+            let w = min(Double(WinText.width(chip, .ui(.semibold), size: 10)), room)
+            roundRect(x, 16 - 8, w + 12, 16, radius: 8, fill: (Pill.white, 0.1), stroke: nil)
+            text(chip, .ui(.semibold), size: 10, x: x + 6, clip: w, y: 16, rgb: Pill.white, alpha: 0.7)
+            x += w + 12 + 6
+        }
+        roundRect(close.x, close.y, close.w, close.h, radius: 11, fill: (Pill.white, hovering(close) ? 0.14 : 0.08), stroke: nil)
+        cross(x: close.x + 11, y: 16)
+
+        // The question.
+        let width = questionRight - questionLeft
+        var y = Self.questionTop
+        if question.multiSelect {
+            text(L("\(question.header) (복수 선택)", "\(question.header) (multiple choice)"), .ui(.semibold), size: 10.5,
+                 x: questionLeft, clip: width, y: y + Self.groupLine / 2, rgb: Self.orange, alpha: 1)
+            y += Self.groupLine + 4
+        }
+        for line in layout.question {
+            text(line, .bold, size: 14.5, x: questionLeft, clip: width, y: y + Self.questionLine / 2, rgb: Pill.white, alpha: 1)
+            y += Self.questionLine
+        }
+        y += 8
+        roundRect(questionLeft, y, width, 1, radius: 0, fill: (Pill.white, 0.1), stroke: nil)
+
+        // The options, each a row with its circle or box.
+        let picked = notice.picks[notice.step] ?? []
+        for (index, box) in optionBoxes(notice).enumerated() {
+            opacity = popIn(Double(min(index, 6)) * 0.035)
+            let on = picked.contains(index), over = hovering(box)
+            roundRect(box.x, box.y, box.w, box.h, radius: 10,
+                      fill: on ? (Self.orange, 0.2) : (Pill.white, over ? 0.1 : 0.06),
+                      stroke: on ? (Self.orange, 0.7) : nil)
+            let option = layout.options[index]
+            var line = box.y + 8 + Self.labelLine / 2
+            mark(x: box.x + 12, y: line, multiSelect: question.multiSelect, picked: on)
+            let textX = box.x + 12 + 12 + 8, clip = box.x + box.w - 12 - textX
+            for label in option.label {
+                text(label, .ui(.medium), size: 13, x: textX, clip: clip, y: line, rgb: Pill.white, alpha: 1)
+                line += Self.labelLine
+            }
+            line += 2 - Self.labelLine / 2 + Self.descriptionLine / 2
+            for description in option.description {
+                text(description, .ui(nil), size: 12, x: textX, clip: clip, y: line, rgb: Pill.white, alpha: 0.5)
+                line += Self.descriptionLine
+            }
+        }
+
+        // 이전 or where else to answer, then 다음 or 보내기, then the way to the session.
+        opacity = popIn(0.07)
+        let mid = footerTop(notice) + Self.footerHeight / 2
+        if let back = backBox(notice) {
+            roundRect(back.x, back.y, back.w, back.h, radius: 10, fill: hovering(back) ? (Pill.white, 0.06) : nil,
+                      stroke: (Pill.white, 0.22))
+            chevron(x: back.x + 10, y: mid)
+            text(L("이전", "Back"), .ui(.semibold), size: 12, x: back.x + 10 + 9 + 4, clip: back.w, y: mid, rgb: Pill.white, alpha: 0.75)
+        } else {
+            text(L("다른 답은 Claude에서", "Other answers in Claude"), .ui(nil), size: 11.5, x: questionLeft, clip: width / 2, y: mid,
+                 rgb: Pill.white, alpha: 0.4)
+        }
+        let go = goBox(notice, title: goTitle)
+        if let next = nextBox(notice, before: go) {
+            let ready = nextReady(notice)
+            roundRect(next.x, next.y, next.w, next.h, radius: 10, fill: ready ? (Self.orange, 1) : (Pill.white, 0.08), stroke: nil)
+            let title = nextTitle(notice), w = Double(WinText.width(title, .ui(.semibold), size: 12))
+            text(title, .ui(.semibold), size: 12, x: next.x + (next.w - w) / 2, clip: w + 2, y: mid,
+                 rgb: ready ? (0, 0, 0) : Pill.white, alpha: ready ? 1 : 0.4)
+        }
+        roundRect(go.x, go.y, go.w, go.h, radius: 10, fill: (Pill.white, hovering(go) ? 0.18 : 0.12), stroke: nil)
+        terminalGlyph(x: go.x + 14, y: mid)
+        text(goTitle, .ui(.semibold), size: 12.5, x: go.x + 14 + 13 + 5, clip: go.w, y: mid, rgb: Pill.white, alpha: 1)
+        opacity = 1
+    }
+
+    /// SF Symbols' circle and checkmark.circle.fill, or square and checkmark.square.fill, at 12 pt.
+    private func mark(x: Double, y: Double, multiSelect: Bool, picked: Bool) {
+        let s = scale, cx = (x + 6) * s, cy = y * s, half = 5.5 * s
+        let rgb = picked ? Self.orange : Pill.white
+        let tick = [(cx - 2.6 * s, cy + 0.1 * s), (cx - 0.7 * s, cy + 2.1 * s), (cx + 2.8 * s, cy - 2.2 * s)]
+        let shown = opacity
+        if !picked { opacity = shown * 0.4 }
+        paint(x - 1, y - 7, 14, 14, rgb: rgb) { px, py in
+            // Distance from the circle's or the rounded box's edge, negative inside.
+            let edge: Double
+            if multiSelect {
+                let r = 2.5 * s, qx = abs(px - cx) - (half - r), qy = abs(py - cy) - (half - r)
+                edge = (max(qx, 0) * max(qx, 0) + max(qy, 0) * max(qy, 0)).squareRoot() + min(max(qx, qy), 0) - r
+            } else {
+                edge = hypot(px - cx, py - cy) - half
+            }
+            guard picked else { return min(max(0.6 * s - abs(edge) + 0.5, 0), 1) }
+            let fill = min(max(0.5 - edge, 0), 1)
+            let d = min(Pill.segment(px, py, tick[0], tick[1], upTo: 1), Pill.segment(px, py, tick[1], tick[2], upTo: 1))
+            return fill * (1 - min(max(0.75 * s - d + 0.5, 0), 1))
+        }
+        opacity = shown
+    }
+
+    /// SF Symbols' chevron.left, 9 pt wide.
+    private func chevron(x: Double, y: Double) {
+        let s = scale, a = ((x + 6) * s, (y - 4) * s), b = ((x + 2) * s, y * s), c = ((x + 6) * s, (y + 4) * s)
+        let shown = opacity
+        opacity = shown * 0.75
+        paint(x, y - 6, 9, 12, rgb: Pill.white) { px, py in
+            let d = min(Pill.segment(px, py, a, b, upTo: 1), Pill.segment(px, py, b, c, upTo: 1))
+            return min(max(0.8 * s - d + 0.5, 0), 1)
+        }
+        opacity = shown
+    }
+}

@@ -78,6 +78,7 @@ var labelPace = LabelPace()
 let claude = ClaudeWatcher()
 let hookServer = HookServer()
 let permissions = PermissionQueue()
+let questions = QuestionQueue()
 
 /// The facts the shared wing layout reads, gathered as the Mac's `closedWingInput` gathers them.
 func wingInput(_ watcher: ClaudeWatcher, now: Date) -> ClosedWingInput {
@@ -166,16 +167,20 @@ func finished(_ turn: CompletedTurn, now: Date) {
         doneFlashAt = now
         return
     }
-    let entrypoint = claude.entrypoint(for: turn.sessionId)
-    let inApp = entrypoint == .desktop || entrypoint == .vscode
-    let title = window == nil ? L("확인", "OK") : inApp ? L("GUI 열기", "Open app") : L("터미널 열기", "Open terminal")
+    let title = window == nil ? L("확인", "OK") : goTitle(turn.sessionId)
     let notice = DoneNotice(turn: turn, label: claude.label(for: turn.sessionId), window: window, buttonTitle: title, at: now)
-    if permissions.first != nil {
+    if permissions.first != nil || questions.first != nil {
         pendingDone = notice
     } else {
         dropDone(notice, now: now)
     }
     trace?.write(Data("\(ISO8601DateFormatter().string(from: now)) peek \(notice.label.title ?? "-") | \(notice.label.folder) | \(turn.headline ?? "-") | window \(window != nil) | \(title)\n".utf8))
+}
+
+/// The way to the session's window: its app for the desktop app and VS Code, else its terminal.
+func goTitle(_ sessionId: String) -> String {
+    let entrypoint = claude.entrypoint(for: sessionId)
+    return entrypoint == .desktop || entrypoint == .vscode ? L("GUI 열기", "Open app") : L("터미널 열기", "Open terminal")
 }
 
 func dropDone(_ notice: DoneNotice, now: Date) {
@@ -190,8 +195,8 @@ if !demo {
     }
 }
 
-/// The 권한 드롭다운 for the oldest request; when the last one goes, a Done that waited or the fold.
-/// The open notch shows none: they come down once it closes.
+/// The 권한 드롭다운 for the oldest request, else the 질문 드롭다운; when the last one goes, a Done
+/// that waited or the fold. The open notch shows none: they come down once it closes.
 func updateDropdown(now: Date) {
     pill.permissionCount = permissions.items.count
     guard !pill.isOpen else { return }
@@ -200,7 +205,12 @@ func updateDropdown(now: Date) {
         if pill.peekDown, case .done(let notice) = pill.peek { pendingDone = notice }
         pill.drop(.permission(first), now: now)
         peekFoldAt = nil
-    } else if pill.peekDown, case .permission = pill.peek {
+    } else if let question = questions.first {
+        if pill.peekDown, case .question(let shown) = pill.peek, shown === question { return }
+        if pill.peekDown, case .done(let notice) = pill.peek { pendingDone = notice }
+        pill.drop(.question(question), now: now)
+        peekFoldAt = nil
+    } else if pill.peekDown, pill.holdsRequest {
         if let pending = pendingDone, now.timeIntervalSince(pending.at) < 60 {
             dropDone(DoneNotice(turn: pending.turn, label: pending.label, window: pending.window,
                                 buttonTitle: pending.buttonTitle, at: now), now: now)
@@ -223,6 +233,16 @@ while true {
     }
     let now = Date()
     track(now: now)
+    // A single pick has shown: the next question, or the answer.
+    if pill.peekDown, case .question(let notice) = pill.peek, let at = notice.advanceAt, now >= at {
+        notice.advanceAt = nil
+        if notice.step < notice.questions.count - 1 {
+            notice.step += 1
+        } else {
+            questions.answer(notice)
+            updateDropdown(now: now)
+        }
+    }
     if clicked {
         clicked = false
         if pill.peekDown {
@@ -253,6 +273,31 @@ while true {
                     break
                 }
                 updateDropdown(now: now)
+            case .question(let notice):
+                switch hit {
+                case .close:
+                    questions.release(notice)
+                case .terminal:
+                    questions.release(notice)
+                    if let window = SessionWindow.find(session: notice.sessionId) { SessionWindow.focus(window) }
+                case .back:
+                    notice.step = max(0, notice.step - 1)
+                    notice.advanceAt = nil
+                case .next:
+                    if notice.step < notice.questions.count - 1 { notice.step += 1 } else { questions.answer(notice) }
+                case .option(let index):
+                    // A click meant for the dropdown before this one, or a second one while a pick shows.
+                    guard now.timeIntervalSince(pill.peekShownAt) >= 0.5, notice.advanceAt == nil else { break }
+                    if notice.questions[notice.step].multiSelect {
+                        notice.picks[notice.step, default: []].formSymmetricDifference([index])
+                    } else {
+                        notice.picks[notice.step] = [index]
+                        notice.advanceAt = now.addingTimeInterval(0.35)
+                    }
+                default:
+                    break
+                }
+                updateDropdown(now: now)
             case nil:
                 break
             }
@@ -269,7 +314,12 @@ while true {
         pill.followDpi()
         if !demo {
             claude.poll(now: now)
-            for held in hookServer.take() { permissions.receive(held, now: now) }
+            for held in hookServer.take() {
+                if !questions.take(held, label: claude.label(for:), goTitle: goTitle, now: now) {
+                    permissions.receive(held, now: now)
+                }
+            }
+            questions.poll(now: now) { claude.asking(in: $0) }
             permissions.poll(now: now) { claude.toolLanded(in: $0.sessionId, tool: $0.toolName, since: $0.receivedAt) }
             updateDropdown(now: now)
             if let done = claude.lastDone, done.turn.id != handledDone {

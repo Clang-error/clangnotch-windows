@@ -102,9 +102,19 @@ final class Pill {
         case done(DoneNotice)
         /// 권한 드롭다운 (`PermissionDropdown.swift`).
         case permission(PermissionNotice)
+        /// 질문 드롭다운 (`QuestionDropdown.swift`).
+        case question(QuestionNotice)
     }
 
-    enum DropdownHit { case close, open, terminal, deny, allow }
+    enum DropdownHit: Equatable { case close, open, terminal, deny, allow, option(Int), back, next }
+
+    /// A request waits on this dropdown: it stays down until answered.
+    var holdsRequest: Bool {
+        switch peek {
+        case .permission, .question: return true
+        case .done, nil: return false
+        }
+    }
 
     /// The dropdown down, or folding.
     private(set) var peek: Dropdown?
@@ -118,6 +128,8 @@ final class Pill {
     var peekLines: (id: Foundation.UUID, scale: Double, lines: [String])?
     /// The same for the 권한 드롭다운's text.
     var permissionLines: (id: Foundation.UUID, scale: Double, lines: [String])?
+    /// And the 질문 드롭다운's.
+    var questionLines: (notice: QuestionNotice, scale: Double, layouts: [QuestionLayout])?
     /// Open, or a dropdown down: what the body springs toward.
     var isExpanded: Bool { isOpen || peekDown }
 
@@ -319,6 +331,7 @@ final class Pill {
         switch dropdown {
         case .done(let notice): return peekHeight(notice)
         case .permission(let notice): return permissionHeight(notice)
+        case .question(let notice): return questionHeight(notice)
         }
     }
 
@@ -329,11 +342,15 @@ final class Pill {
         switch peek {
         case .done(let notice): return doneHit(notice, x: x, y: y)
         case .permission(let notice): return permissionHit(notice, x: x, y: y)
+        case .question(let notice): return questionHit(notice, x: x, y: y)
         }
     }
 
     private var expandedSize: (width: Double, height: Double) {
-        if !isOpen, let peek { return (Self.peekWidth, height(of: peek)) }
+        if !isOpen, let peek {
+            if case .question = peek { return (Self.openWidth, height(of: peek)) }
+            return (Self.peekWidth, height(of: peek))
+        }
         return (Self.openWidth, openHeight)
     }
 
@@ -512,6 +529,7 @@ final class Pill {
             switch isOpen ? nil : peek {
             case .done(let notice): drawPeek(notice, alpha: alpha, now: now)
             case .permission(let notice): drawPermission(notice, alpha: alpha, now: now)
+            case .question(let notice): drawQuestion(notice, alpha: alpha, now: now)
             case nil: drawOpen(alpha: alpha)
             }
         }

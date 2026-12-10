@@ -55,6 +55,11 @@ final class ClaudeWatcher {
 
     func entrypoint(for id: String) -> ClaudeEntrypoint? { sessions[id]?.state.entrypoint }
 
+    /// Claude's own picker for a question is up.
+    func asking(in id: String) -> Bool {
+        sessions[id]?.state.pendingInputRequests.contains { !$0.isWrapUp } == true
+    }
+
     /// The tool finished in the transcript since then: Claude's own prompt was answered.
     func toolLanded(in id: String, tool: String, since: Date) -> Bool {
         sessions[id]?.state.recentTools.contains { $0.toolName == tool && ($0.endTime ?? .distantPast) >= since } == true

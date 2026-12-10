@@ -21,8 +21,8 @@ final class PermissionQueue {
 
     static let waitLimit: TimeInterval = 30
     private static let maxQueued = 6
-    /// Plan approval has its own choices, and a question its own picker: both stay in Claude's window.
-    private static let passThroughTools: Set<String> = ["ExitPlanMode", "AskUserQuestion"]
+    /// Plan approval has its own choices: it stays in Claude's window. Questions go to `QuestionQueue` first.
+    private static let passThroughTools: Set<String> = ["ExitPlanMode"]
     private static let allowBody = Data(#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#.utf8)
     private static let denyBody = Data(#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied from ClangNotch"}}}"#.utf8)
 
