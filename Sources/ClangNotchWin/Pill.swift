@@ -1,41 +1,23 @@
 import Foundation
 import WinSDK
+import TextShim
 
 
-/// Gray coverage of a string drawn by GDI, white on black, so it can be laid on the pill in
-/// any colour and opacity.
+/// Coverage of a string drawn by DirectWrite (`TextShim`), so it can be laid on the pill in any
+/// colour and opacity.
 struct TextMask {
     var width = 0
     var height = 0
     var coverage: [UInt8] = []
 
-    init() {}
-
-    init(_ text: String, font: HFONT?) {
-        let screen = GetDC(nil)
-        defer { ReleaseDC(nil, screen) }
-        guard let dc = CreateCompatibleDC(screen) else { return }
-        defer { DeleteDC(dc) }
-        let old = SelectObject(dc, font)
-        var size = SIZE()
+    init(_ text: String, mono: Bool, weight: Int, sizePx: Double) {
         let wide = Array(text.utf16)
-        GetTextExtentPoint32W(dc, wide, Int32(wide.count), &size)
-        width = Int(size.cx) + 2
-        height = Int(size.cy)
-        guard width > 2, height > 0, let (bitmap, bits) = Pill.dib(dc: screen, width: width, height: height) else {
-            SelectObject(dc, old); return
-        }
-        let oldBitmap = SelectObject(dc, bitmap)
-        SelectObject(dc, font)
-        SetBkMode(dc, Int32(TRANSPARENT))
-        SetTextColor(dc, 0x00FF_FFFF)
-        TextOutW(dc, 1, 0, wide, Int32(wide.count))
-        GdiFlush()
-        let pixels = bits.assumingMemoryBound(to: UInt8.self)
-        coverage = (0..<(width * height)).map { pixels[$0 * 4 + 1] }
-        SelectObject(dc, oldBitmap)
-        SelectObject(dc, old)
-        DeleteObject(bitmap)
+        var mask = CNTextMask()
+        guard cn_text_mask(wide, Int32(wide.count), mono ? 1 : 0, Int32(weight), Float(sizePx), &mask) != 0 else { return }
+        defer { cn_text_free(&mask) }
+        width = Int(mask.width)
+        height = Int(mask.height)
+        coverage = Array(UnsafeBufferPointer(start: mask.coverage, count: width * height))
     }
 }
 
@@ -44,10 +26,12 @@ struct TextMask {
 /// One layered window as wide as the pill can get; the pill is drawn into it, so a width change
 /// never moves a window.
 final class Pill {
-    let scale = WinText.scale
-    let windowWidth: Int
-    let height: Int
-    private let ear: Int
+    /// Pixels per DIP: the scale Windows gives the display the notch is on, followed as it changes.
+    var scale: Double { WinText.scale }
+    private(set) var windowWidth = 1
+    private(set) var height = 1
+    private var dpi: UInt32 = 0
+    private var bitmap: HBITMAP?
     private(set) var hwnd: HWND?
     private var screenDC: HDC?
     private var memDC: HDC?
@@ -64,16 +48,97 @@ final class Pill {
     private var width = Pill.idleWidth
     private var velocity = 0.0
     private var targetWidth = Pill.idleWidth
+    /// The width the closed surface settles at.
+    var settledWidth: Double { targetWidth }
 
-    // What is drawn, and its fade.
-    private var shown: ClosedWingLayout?
-    private var wanted: ClosedWingLayout?
-    private var opacity = 1.0
+    // What is drawn. A part is kept by its id, as SwiftUI keeps the Mac's: one whose id stays
+    // stays drawn through a change, so a new tool's name leaves the time and spinner alone.
+    private var layout: ClosedWingLayout?
+    /// Parts coming in, by id, from 0 to 1.
+    private var entering: [String: Double] = [:]
+    /// Parts whose id went, fading where they were: `offset` from their wing's end of the body.
+    private struct Leaving {
+        let item: ClosedWingLayout.Item
+        let onRight: Bool
+        let offset: Double
+        var alpha: Double
+    }
+    private var leaving: [Leaving] = []
+    /// The label's text change: the old text fades as the new comes in (0.18 s), and a streak in
+    /// the agent's colour crosses it (0.39 s), the Mac's `ClosedToolTransitionLabel`.
+    private var oldLabel: (text: String, alpha: Double)?
+    private var labelIn = 1.0
+    private var wipe: Double?
+    /// The alpha of the part being drawn.
+    var opacity = 1.0
 
-    init() {
-        height = Int((Self.pillHeight * scale).rounded())
-        ear = Int((6 * scale).rounded())
+    // The body, as the Mac's quiet notch draws it (`NotchPresenceView`, no housing): hidden with
+    // nothing to show; grown in from 8 pt inside its edges (spring 0.5 s, bounce 0.14) and
+    // faded in over 0.6 s; drawn back to 6 pt inside and faded in 0.3 s. Hovered while quiet it
+    // breathes: from 0.6 s on, 3 pt past its edges and back, 0.8 s each way.
+    /// Set by the caller: the cursor is over the notch.
+    var hovered = false
+    private(set) var bodyAlpha = 0.0
+    private var outset = -8.0
+    private var outsetVelocity = 0.0
+    private var breathFrom: Date?
+    private var bodyWanted: Bool { layout != nil || hovered || isOpen || openness > 0.001 }
+    private var breathes: Bool { layout == nil && hovered && !isOpen && openness < 0.001 }
+
+    // Opening: the body springs from the closed notch to the open one (the Mac's `notchOpenSpring`,
+    // 0.5 s, damping 0.72) and back (0.3 s, no bounce); the wings go in the first part of it and
+    // the open notch's content comes in over the last.
+    private(set) var isOpen = false
+    private(set) var openness = 0.0
+    private var opennessVelocity = 0.0
+    /// What the open notch lists, set by the caller.
+    var sessions: [SessionRow] = []
+
+    /// Set by the caller: an agent is at work, so the outline glows (`Glow.swift`).
+    var glows = false
+    /// The glow fading in and out.
+    var glowAlpha = 0.0
+    /// Seconds since a new tool's name sent a streak along the outline.
+    var toolWipe: Double?
+    /// The halos' strength by distance from the outline, in quarter pixels, for `haloScale`.
+    var haloTable: [Double] = []
+    var wipeHaloTable: [Double] = []
+    var haloScale = 0.0
+
+    // Work starting and ending, as the Mac's closed surface does it (`triggerClosedJellyReveal`,
+    // `triggerClosedJellyDismiss`): it springs out from 55% by 78% of its size, anchored at the
+    // top (response 0.62 s, damping 0.58), its content fading in from 0.14 s over 0.18 s and a
+    // ripple running out of it at 0.22 s; at the end it shrinks to 4% in 0.38 s and is gone.
+    private(set) var jellyX = 1.0
+    private(set) var jellyY = 1.0
+    private var jellyVelocity = (0.0, 0.0)
+    /// Seconds since the surface sprang out; nil once it has settled.
+    private(set) var revealAge: Double?
+    /// Seconds since it started shrinking away.
+    private var dismissAge: Double?
+
+    func open() { isOpen = true }
+    func close() { isOpen = false }
+
+    /// Sizes the window and its bitmap for the display's scale; true when it changed. Asked
+    /// again and again, since the scale changes under a running app (Settings, or a session moving
+    /// between Remote Desktop and the console).
+    @discardableResult
+    func followDpi() -> Bool {
+        guard let hwnd else { return false }
+        let now = GetDpiForWindow(hwnd)
+        guard now != 0, now != dpi else { return false }
+        dpi = now
+        WinText.rescale(Double(now) / 96)
         windowWidth = Int((720 * scale).rounded())
+        // Room for the open notch and its spring's overshoot.
+        height = Int(((Self.openHeight(rows: Self.maxRows) * 1.08 + Self.glowReach) * scale).rounded())
+        guard let (made, bits) = Pill.dib(dc: screenDC, width: windowWidth, height: height) else { return true }
+        SelectObject(memDC, made)
+        if let bitmap { DeleteObject(bitmap) }
+        bitmap = made
+        pixels = bits.assumingMemoryBound(to: UInt32.self)
+        return true
     }
 
     static func dib(dc: HDC?, width: Int, height: Int) -> (HBITMAP, UnsafeMutableRawPointer)? {
@@ -96,20 +161,20 @@ final class Pill {
         wc.cbSize = UINT(MemoryLayout<WNDCLASSEXW>.size)
         wc.lpfnWndProc = windowProc
         wc.hInstance = instance
+        // The arrow (IDC_ARROW); without a class cursor the last one shown stays, the launch's spinner.
+        wc.hCursor = LoadCursorW(nil, UnsafePointer<WCHAR>(bitPattern: 32512))
         className.withUnsafeBufferPointer { name in
             wc.lpszClassName = name.baseAddress
             RegisterClassExW(&wc)
             let exStyle: DWORD = 0x0008_0000 /* LAYERED */ | 0x0000_0020 /* TRANSPARENT */
                 | 0x0000_0008 /* TOPMOST */ | 0x0000_0080 /* TOOLWINDOW */ | 0x0800_0000 /* NOACTIVATE */
-            let x = (Int(GetSystemMetrics(SM_CXSCREEN)) - windowWidth) / 2
+            // Placed and sized by each frame (`present`).
             hwnd = CreateWindowExW(exStyle, name.baseAddress, name.baseAddress, 0x8000_0000 /* POPUP */,
-                                   Int32(x), 0, Int32(windowWidth), Int32(height), nil, nil, instance, nil)
+                                   Int32(GetSystemMetrics(SM_CXSCREEN) / 2), 0, 1, 1, nil, nil, instance, nil)
         }
         screenDC = GetDC(nil)
         memDC = CreateCompatibleDC(screenDC)
-        guard let (bitmap, bits) = Pill.dib(dc: screenDC, width: windowWidth, height: height) else { return }
-        pixels = bits.assumingMemoryBound(to: UInt32.self)
-        SelectObject(memDC, bitmap)
+        followDpi()
         ShowWindow(hwnd, SW_SHOWNOACTIVATE)
         render(now: Date())
     }
@@ -117,30 +182,105 @@ final class Pill {
     // MARK: State
 
     /// A layout with nothing in it folds the pill back to its idle width.
-    func show(_ layout: ClosedWingLayout, now: Date) {
-        let next = layout.hasAnyContent ? layout : nil
-        wanted = next
-        if shown == nil, let next { shown = next; opacity = 0 }
+    func show(_ next: ClosedWingLayout, now: Date) {
+        let next = next.hasAnyContent ? next : nil
+        let old = layout
+        let oldItems = old.map { Self.placed($0) } ?? []
+        let newIDs = Set(next.map { Self.placed($0).map(\.item.id) } ?? [])
+        for placed in oldItems where !newIDs.contains(placed.item.id) {
+            leaving.removeAll { $0.item.id == placed.item.id }
+            leaving.append(Leaving(item: placed.item, onRight: placed.onRight, offset: placed.offset,
+                                   alpha: entering[placed.item.id] ?? 1))
+            entering[placed.item.id] = nil
+        }
+        let oldIDs = Set(oldItems.map(\.item.id))
+        for placed in next.map({ Self.placed($0) }) ?? [] where !oldIDs.contains(placed.item.id) {
+            let back = leaving.firstIndex { $0.item.id == placed.item.id }
+            entering[placed.item.id] = back.map { leaving[$0].alpha } ?? 0
+            if let back { leaving.remove(at: back) }
+        }
+        if let before = Self.label(in: old), let after = Self.label(in: next), before != after {
+            oldLabel = (before, labelIn)
+            labelIn = 0
+            wipe = 0
+            if !isOpen { toolWipe = 0 }
+        }
+        let wasShowing = layout != nil
+        layout = next
+        if next == nil, wasShowing, !isOpen, openness < 0.001 {
+            // The surface keeps its width while it shrinks; it goes back to the notch's after.
+            dismissAge = 0
+            return
+        }
         targetWidth = next.map { Self.inset * 2 + Self.middle + Double($0.wingWidth) * 2 } ?? Self.idleWidth
+        if next != nil, !wasShowing || dismissAge != nil, !isOpen, openness < 0.001 {
+            dismissAge = nil
+            revealAge = 0
+            (jellyX, jellyY, jellyVelocity) = (0.55, 0.78, (0, 0))
+            width = targetWidth
+            velocity = 0
+            bodyAlpha = 1
+            (outset, outsetVelocity, breathFrom) = (0, 0, nil)
+        }
     }
 
-    private var changing: Bool { !Pill.sameParts(wanted, shown) }
+    private static func label(in layout: ClosedWingLayout?) -> String? {
+        for item in layout?.left ?? [] where item.id == "work.label" || item.id == "wait.label" {
+            if case .label(let text, _, _, _) = item.part { return text }
+        }
+        return nil
+    }
+
+    /// Each part with its wing and its offset from that wing's end of the body: the left wing
+    /// runs from the left end, the right wing ends at the right end.
+    private static func placed(_ layout: ClosedWingLayout) -> [(item: ClosedWingLayout.Item, onRight: Bool, offset: Double)] {
+        var result: [(item: ClosedWingLayout.Item, onRight: Bool, offset: Double)] = []
+        var x = Double(layout.leftEdgePadding)
+        for item in layout.left {
+            result.append((item, false, x))
+            x += Double(item.width) + Double(ClosedWingLayout.leftSpacing)
+        }
+        x = -Double(layout.rightTrailingPadding) - Double(layout.rightWidth)
+        for item in layout.right {
+            result.append((item, true, x))
+            x += Double(item.width) + Double(layout.rightSpacing)
+        }
+        return result
+    }
 
     var isAnimating: Bool {
-        abs(width - targetWidth) > 0.05 || abs(velocity) > 0.05 || changing || opacity < 1
+        abs(width - targetWidth) > 0.05 || abs(velocity) > 0.05 || !entering.isEmpty || !leaving.isEmpty
+            || oldLabel != nil || wipe != nil || breathes
+            || (bodyWanted ? bodyAlpha < 1 || abs(outset) > 0.01 || abs(outsetVelocity) > 0.01 : bodyAlpha > 0)
+            || abs(openness - (isOpen ? 1 : 0)) > 0.001 || abs(opennessVelocity) > 0.001
+            || glows || glowAlpha > 0 || toolWipe != nil || revealAge != nil || dismissAge != nil
     }
 
-    /// The spinner turns on the wall clock, so it needs frames even while nothing else moves.
-    var hasSpinner: Bool {
-        shown.map { ($0.left + $0.right).contains { $0.part == .spinner } } ?? false
+    /// The body's box on screen, in pixels: where the cursor counts as over the notch. While
+    /// hidden it is the notch's own width.
+    var hitBox: RECT {
+        let cx = Double(windowLeft) + Double(windowWidth) / 2
+        if isOpen {
+            let half = Self.openWidth * scale / 2
+            return RECT(left: LONG(cx - half), top: 0, right: LONG(cx + half), bottom: LONG(openHeight * scale))
+        }
+        let half = (bodyAlpha > 0 ? width + 2 * max(outset, 0) : Self.middle) * scale / 2
+        return RECT(left: LONG(cx - half), top: 0, right: LONG(cx + half), bottom: LONG(Self.pillHeight * scale))
     }
 
-    private static func sameParts(_ a: ClosedWingLayout?, _ b: ClosedWingLayout?) -> Bool {
-        a?.left == b?.left && a?.right == b?.right
+    var windowLeft: Int { (Int(GetSystemMetrics(SM_CXSCREEN)) - windowWidth) / 2 }
+
+    /// The body now, in DIPs: its width and height and its corners (bottom, and the top's
+    /// concave ones), from the closed notch's to the open one's as it opens.
+    var shape: (width: Double, height: Double, bottom: Double, top: Double) {
+        let p = openness, held = min(max(openness, 0), 1)
+        let w = (width + 2 * outset) * jellyX, h = (Self.pillHeight + outset) * jellyY
+        let squeeze = min(jellyX, jellyY, 1)
+        return (w + (Self.openWidth - w) * p, h + (openHeight - h) * p, (14 + 10 * held) * squeeze, (6 + 13 * held) * squeeze)
     }
 
     /// One frame of motion: the width springs (response 0.45 s, damping 0.72, the Mac notch's
-    /// open spring), the old wings fade out before the new ones fade in.
+    /// open spring), parts that came fade in and parts that went fade out where they were.
     func step(_ dt: Double, now: Date) {
         let k = pow(2 * Double.pi / 0.45, 2)
         let c = 2 * 0.72 * k.squareRoot()
@@ -151,22 +291,141 @@ final class Pill {
             width += velocity * h
             remaining -= h
         }
-        if changing {
-            opacity -= dt / 0.12
-            if opacity <= 0 { opacity = 0; shown = wanted }
-        } else if opacity < 1 {
-            opacity = min(1, opacity + dt / 0.18)
+        for (id, alpha) in entering {
+            entering[id] = alpha + dt / 0.25 >= 1 ? nil : alpha + dt / 0.25
         }
+        for i in leaving.indices { leaving[i].alpha -= dt / 0.2 }
+        leaving.removeAll { $0.alpha <= 0 }
+        if let old = oldLabel {
+            oldLabel = old.alpha - dt / 0.18 <= 0 ? nil : (old.text, old.alpha - dt / 0.18)
+        }
+        labelIn = min(1, labelIn + dt / 0.18)
+        if let progress = wipe { wipe = progress + dt / 0.39 >= 1 ? nil : progress + dt / 0.39 }
+        glowAlpha = glows ? min(1, glowAlpha + dt / 0.3) : max(0, glowAlpha - dt / 0.3)
+        if let t = toolWipe { toolWipe = t + dt >= Self.wipeEnd ? nil : t + dt }
+        let (response, damping) = isOpen ? (0.5, 0.72) : (0.3, 1.0)
+        let stiffness = pow(2 * Double.pi / response, 2), friction = 2 * damping * stiffness.squareRoot()
+        var left = dt
+        while left > 0 {
+            let h = min(left, 1.0 / 240)
+            opennessVelocity += (-stiffness * (openness - (isOpen ? 1 : 0)) - friction * opennessVelocity) * h
+            openness += opennessVelocity * h
+            left -= h
+        }
+        if !isOpen, openness < 0.001 { openness = 0; opennessVelocity = 0 }
+        stepJelly(dt)
+        stepBody(dt, now: now)
         render(now: now)
+    }
+
+    private func stepJelly(_ dt: Double) {
+        if let age = dismissAge {
+            let shrink = Self.bezier(0.42, 0, 1, 1, min(1, age / 0.38))
+            jellyX = 1 - 0.96 * shrink
+            jellyY = jellyX
+            if age + dt < 0.38 {
+                dismissAge = age + dt
+            } else {
+                dismissAge = nil
+                (jellyX, jellyY, jellyVelocity) = (1, 1, (0, 0))
+                bodyAlpha = 0
+                (outset, outsetVelocity) = (-8, 0)
+                width = Self.idleWidth
+                targetWidth = Self.idleWidth
+                velocity = 0
+                leaving.removeAll()
+            }
+            return
+        }
+        guard let age = revealAge else { return }
+        let k = pow(2 * Double.pi / 0.62, 2), c = 2 * 0.58 * k.squareRoot()
+        var remaining = dt
+        while remaining > 0 {
+            let h = min(remaining, 1.0 / 240)
+            jellyVelocity.0 += (-k * (jellyX - 1) - c * jellyVelocity.0) * h
+            jellyVelocity.1 += (-k * (jellyY - 1) - c * jellyVelocity.1) * h
+            jellyX += jellyVelocity.0 * h
+            jellyY += jellyVelocity.1 * h
+            remaining -= h
+        }
+        revealAge = age + dt
+        let settled = abs(jellyX - 1) < 0.001 && abs(jellyY - 1) < 0.001
+            && abs(jellyVelocity.0) < 0.01 && abs(jellyVelocity.1) < 0.01
+        if settled, age + dt > Self.rippleStart + Self.rippleLength {
+            revealAge = nil
+            (jellyX, jellyY, jellyVelocity) = (1, 1, (0, 0))
+        }
+    }
+
+    /// The wings' content while the surface springs out: in from 0.14 s over 0.18 s, eased out.
+    private var jellyContent: Double {
+        guard let age = revealAge else { return 1 }
+        return Self.bezier(0, 0, 0.58, 1, min(max((age - 0.14) / 0.18, 0), 1))
+    }
+
+    /// A CSS-style timing curve through (x1, y1) and (x2, y2), at time t.
+    static func bezier(_ x1: Double, _ y1: Double, _ x2: Double, _ y2: Double, _ t: Double) -> Double {
+        func at(_ s: Double, _ a: Double, _ b: Double) -> Double { 3 * a * s * (1 - s) * (1 - s) + 3 * b * s * s * (1 - s) + s * s * s }
+        var low = 0.0, high = 1.0
+        for _ in 0..<24 {
+            let mid = (low + high) / 2
+            if at(mid, x1, x2) < t { low = mid } else { high = mid }
+        }
+        return at((low + high) / 2, y1, y2)
+    }
+
+    private func stepBody(_ dt: Double, now: Date) {
+        if dismissAge != nil { return }
+        guard bodyWanted else {
+            breathFrom = nil
+            guard bodyAlpha > 0 else { outset = -8; outsetVelocity = 0; return }
+            // Ease in: slow from where it is, quick at the end.
+            let t = max(0, 1 - bodyAlpha)
+            bodyAlpha = max(0, bodyAlpha - dt / 0.3 * (0.4 + 1.6 * t))
+            outset += (-6 - outset) * min(1, dt / 0.3 * 3)
+            return
+        }
+        if bodyAlpha == 0 { outset = -8; outsetVelocity = 0 }
+        bodyAlpha = min(1, bodyAlpha + dt / 0.6 * (2 - bodyAlpha))
+        if breathes {
+            if breathFrom == nil { breathFrom = now.addingTimeInterval(0.6) }
+        } else {
+            breathFrom = nil
+        }
+        var target = 0.0
+        if let from = breathFrom, now > from {
+            let t = now.timeIntervalSince(from) / 0.8
+            target = 3 * (1 - cos(Double.pi * t)) / 2
+            outset = target
+            outsetVelocity = 0
+            return
+        }
+        // perceptualDuration 0.5, bounce 0.14: stiffness (2π/0.5)², damping ratio 0.86.
+        let k = pow(2 * Double.pi / 0.5, 2), c = 2 * 0.86 * k.squareRoot()
+        var remaining = dt
+        while remaining > 0 {
+            let h = min(remaining, 1.0 / 240)
+            outsetVelocity += (-k * (outset - target) - c * outsetVelocity) * h
+            outset += outsetVelocity * h
+            remaining -= h
+        }
     }
 
     // MARK: Drawing
 
     private func render(now: Date) {
         guard let pixels else { return }
-        let w = windowWidth, h = Double(height)
-        let half = width * scale / 2, cx = Double(w) / 2, radius = 14 * scale, r = Double(ear)
-        for y in 0..<height {
+        let body = shape
+        let w = windowWidth, h = body.height * scale
+        let half = body.width * scale / 2, cx = Double(w) / 2, radius = body.bottom * scale, r = body.top * scale
+        guard bodyAlpha > 0 else {
+            pixels.update(repeating: 0, count: w * height)
+            present(rows: Int(Self.pillHeight * scale) + 1)
+            return
+        }
+        let rows = usedRows
+        let lit = glowRows
+        for y in 0..<rows {
             let py = Double(y) + 0.5
             for x in 0..<w {
                 let px = Double(x) + 0.5
@@ -182,31 +441,38 @@ final class Pill {
                     let d = ((ex - r) * (ex - r) + (py - r) * (py - r)).squareRoot()
                     a = max(a, min(max(d - r + 0.5, 0), 1))
                 }
-                pixels[y * w + x] = UInt32(a * 255) << 24
+                pixels[y * w + x] = UInt32(a * bodyAlpha * 255) << 24
             }
         }
-        if let shown, opacity > 0 { drawWings(shown, now: now) }
-        present()
+        if lit > rows {
+            (pixels + rows * w).update(repeating: 0, count: (lit - rows) * w)
+            drawGlow(now: now, rows: lit)
+        }
+        drawWings(now: now)
+        if openness > 0.35 { drawOpen(alpha: min(1, (openness - 0.35) / 0.65) * bodyAlpha) }
+        present(rows: max(rows, lit))
     }
 
     /// The left wing from the pill's left end, the right wing to its right end, as the Mac's
     /// `closedHeader` lays them out on each side of the camera.
-    private func drawWings(_ layout: ClosedWingLayout, now: Date) {
+    private func drawWings(now: Date) {
         let left = Double(windowWidth) / 2 / scale - width / 2 + Self.inset
         let right = Double(windowWidth) / 2 / scale + width / 2 - Self.inset
-        var x = left + Double(layout.leftEdgePadding)
-        for item in layout.left {
-            draw(item.part, at: x, width: Double(item.width), now: now)
-            x += Double(item.width) + Double(ClosedWingLayout.leftSpacing)
+        let wings = bodyAlpha * max(0, 1 - openness * 2.5) * jellyContent
+        guard wings > 0 else { return }
+        for gone in leaving {
+            opacity = gone.alpha * wings
+            draw(gone.item.part, at: (gone.onRight ? right : left) + gone.offset, width: Double(gone.item.width), now: now)
         }
-        x = right - Double(layout.rightTrailingPadding) - Double(layout.rightWidth)
-        for item in layout.right {
-            draw(item.part, at: x, width: Double(item.width), now: now)
-            x += Double(item.width) + Double(layout.rightSpacing)
+        guard let layout else { return }
+        for placed in Self.placed(layout) {
+            opacity = (entering[placed.item.id] ?? 1) * wings
+            draw(placed.item.part, at: (placed.onRight ? right : left) + placed.offset, width: Double(placed.item.width), now: now)
         }
+        opacity = 1
     }
 
-    private static let white = (255.0, 255.0, 255.0)
+    static let white = (255.0, 255.0, 255.0)
     private static let doneBlue = (64.0, 140.0, 255.0)
 
     private static func tone(_ agent: ClosedWingAgent) -> (Double, Double, Double) {
@@ -221,11 +487,26 @@ final class Pill {
         let mid = Self.pillHeight / 2
         switch part {
         case .icons(let agent, _, _), .mark(let agent, _):
-            dot(x: x + 6, y: mid, radius: 4.5, rgb: Self.tone(agent), alpha: 1)
+            // The Mac's 12 pt logo; the agents Windows doesn't read yet keep a dot in their colour.
+            if agent == .claude {
+                draw(AgentIcon.claude, x: x + 6, y: mid, size: 12)
+            } else {
+                dot(x: x + 6, y: mid, radius: 4.5, rgb: Self.tone(agent), alpha: 1)
+            }
         case .dot(let active):
             dot(x: x + width / 2, y: mid, radius: 3, rgb: Self.white, alpha: active ? 0.9 : 0.4)
-        case .label(let label, let strong, _, _):
-            text(label, .ui(.medium), size: 10, x: x, clip: width, y: mid, rgb: Self.white, alpha: strong ? 0.85 : 0.7)
+        case .label(let label, let strong, let tone, _):
+            // Text 6 in from each end, as the Mac's label pads it.
+            let ink = strong ? 0.85 : 0.7
+            let shown = opacity
+            if let old = oldLabel {
+                opacity = shown * old.alpha
+                text(old.text, .ui(.medium), size: 10, x: x + 6, clip: width - 6, y: mid, rgb: Self.white, alpha: ink)
+            }
+            opacity = shown * labelIn
+            text(label, .ui(.medium), size: 10, x: x + 6, clip: width - 6, y: mid, rgb: Self.white, alpha: ink)
+            opacity = shown
+            if let wipe { streak(over: x, width: width, y: mid, progress: wipe, rgb: Self.tone(tone)) }
         case .doneText:
             text("Done", .ui(.medium), size: 10, x: x, clip: width, y: mid, rgb: Self.doneBlue, alpha: 1)
         case .check:
@@ -259,7 +540,7 @@ final class Pill {
 
     // MARK: Pixels (DIP coordinates in, pixels out)
 
-    private func text(_ string: String, _ face: WinText.Face, size: Double, x: Double, clip: Double, y: Double,
+    func text(_ string: String, _ face: WinText.Face, size: Double, x: Double, clip: Double, y: Double,
                       rgb: (Double, Double, Double), alpha: Double) {
         let mask = WinText.mask(string, face, size: size)
         let px = Int((x * scale).rounded()) - 1
@@ -268,7 +549,7 @@ final class Pill {
         let (left, right) = bodyEdges()
         for j in 0..<mask.height {
             let yy = py + j
-            guard yy >= 0, yy < height else { continue }
+            guard yy >= 0, yy < bodyBottom else { continue }
             for i in 0..<mask.width {
                 let xx = px + i
                 guard xx >= left, xx < right, xx < limit else { continue }
@@ -278,11 +559,34 @@ final class Pill {
         }
     }
 
-    private func dot(x: Double, y: Double, radius: Double, rgb: (Double, Double, Double), alpha: Double) {
+    /// A 22 pt band, clear at its ends and the agent's colour at 0.9 in its middle, screened over
+    /// the label's capsule from before its left end to past its right one, eased in and out.
+    private func streak(over x: Double, width: Double, y: Double, progress: Double, rgb: (Double, Double, Double)) {
+        let eased = progress < 0.5 ? 2 * progress * progress : 1 - pow(-2 * progress + 2, 2) / 2
+        let centre = (x - 22 + eased * (width + 44) + 11) * scale
+        let half = 8.5 * scale, top = y * scale - half, bottom = y * scale + half
+        let x0 = x * scale, x1 = (x + width) * scale
+        let (left, right) = bodyEdges()
+        // The body springing out or shrinking away can leave the label outside it.
+        let from = max(left, Int(x0)), to = min(right, Int(x1))
+        guard from < to else { return }
+        for yy in max(0, Int(top))...min(height - 1, Int(bottom)) {
+            for xx in from..<to {
+                let px = Double(xx) + 0.5, py = Double(yy) + 0.5
+                // The capsule's round ends.
+                let ex = max(x0 + half - px, px - (x1 - half), 0)
+                guard ex * ex + (py - y * scale) * (py - y * scale) <= half * half else { continue }
+                let c = max(0, 1 - abs(px - centre) / (11 * scale)) * 0.9 * opacity
+                if c > 0 { screen(xx, yy, rgb: rgb, coverage: c) }
+            }
+        }
+    }
+
+    func dot(x: Double, y: Double, radius: Double, rgb: (Double, Double, Double), alpha: Double) {
         shape(x: x, y: y, reach: radius, rgb: rgb) { d in min(max(radius * self.scale - d + 0.5, 0), 1) * alpha }
     }
 
-    private func ring(x: Double, y: Double, radius: Double, rgb: (Double, Double, Double)) {
+    func ring(x: Double, y: Double, radius: Double, rgb: (Double, Double, Double)) {
         shape(x: x, y: y, reach: radius + 1, rgb: rgb) { d in
             min(max(0.75 * self.scale - abs(d - radius * self.scale) + 0.5, 0), 1)
         }
@@ -298,12 +602,15 @@ final class Pill {
         }
     }
 
-    private func shape(x: Double, y: Double, reach: Double, rgb: (Double, Double, Double) = Pill.white,
+    func shape(x: Double, y: Double, reach: Double, rgb: (Double, Double, Double) = Pill.white,
                        coverage: (Double) -> Double) {
         let cx = x * scale, cy = y * scale, r = reach * scale + 1
         let (left, right) = bodyEdges()
-        for yy in max(0, Int(cy - r))...min(height - 1, Int(cy + r)) {
-            for xx in max(left, Int(cx - r))...min(right - 1, Int(cx + r)) {
+        let top = max(0, Int(cy - r)), last = min(bodyBottom - 1, Int(cy + r))
+        let from = max(left, Int(cx - r)), to = min(right, Int(cx + r) + 1)
+        guard top <= last, from < to else { return }
+        for yy in top...last {
+            for xx in from..<to {
                 let d = ((Double(xx) + 0.5 - cx) * (Double(xx) + 0.5 - cx) + (Double(yy) + 0.5 - cy) * (Double(yy) + 0.5 - cy)).squareRoot()
                 let c = coverage(d) * opacity
                 if c > 0 { lay(xx, yy, rgb: rgb, coverage: c) }
@@ -311,13 +618,19 @@ final class Pill {
         }
     }
 
-    private func bodyEdges() -> (Int, Int) {
-        let half = width * scale / 2, cx = Double(windowWidth) / 2
+    func bodyEdges() -> (Int, Int) {
+        let half = shape.width * scale / 2, cx = Double(windowWidth) / 2
         return (max(0, Int(cx - half)), min(windowWidth, Int(cx + half)))
     }
 
+    /// The first row under the body: nothing is drawn past it.
+    var bodyBottom: Int { min(height, Int(shape.height * scale)) }
+
+    /// The rows the body covers now, its breath and the open spring's overshoot included.
+    var usedRows: Int { min(height, Int(shape.height * scale) + 2) }
+
     /// A colour over the premultiplied pixel at (x, y).
-    private func lay(_ x: Int, _ y: Int, rgb: (Double, Double, Double), coverage c: Double) {
+    func lay(_ x: Int, _ y: Int, rgb: (Double, Double, Double), coverage c: Double) {
         let p = pixels[y * windowWidth + x]
         let a = Double(p >> 24) / 255
         let b0 = Double(p & 0xFF), g0 = Double((p >> 8) & 0xFF), r0 = Double((p >> 16) & 0xFF)
@@ -326,9 +639,27 @@ final class Pill {
         pixels[y * windowWidth + x] = UInt32(min(na, 1) * 255) << 24 | UInt32(min(r, 255)) << 16 | UInt32(min(g, 255)) << 8 | UInt32(min(b, 255))
     }
 
-    private func present() {
-        var origin = POINT(x: LONG((Int(GetSystemMetrics(SM_CXSCREEN)) - windowWidth) / 2), y: 0)
-        var size = SIZE(cx: LONG(windowWidth), cy: LONG(height))
+    /// A premultiplied colour over the premultiplied pixel at (x, y).
+    func blend(_ x: Int, _ y: Int, r: Double, g: Double, b: Double, a: Double) {
+        let p = pixels[y * windowWidth + x]
+        let keep = 1 - a
+        let na = a * 255 + Double(p >> 24) * keep
+        let nr = r + Double((p >> 16) & 0xFF) * keep, ng = g + Double((p >> 8) & 0xFF) * keep, nb = b + Double(p & 0xFF) * keep
+        pixels[y * windowWidth + x] = UInt32(min(na, 255)) << 24 | UInt32(min(nr, 255)) << 16 | UInt32(min(ng, 255)) << 8 | UInt32(min(nb, 255))
+    }
+
+    /// The Mac's screen blend: brightens, never darkens, white stays white.
+    func screen(_ x: Int, _ y: Int, rgb: (Double, Double, Double), coverage c: Double) {
+        let p = pixels[y * windowWidth + x]
+        let b0 = Double(p & 0xFF), g0 = Double((p >> 8) & 0xFF), r0 = Double((p >> 16) & 0xFF)
+        func mix(_ base: Double, _ add: Double) -> UInt32 { UInt32(min(255, base + add * c * (1 - base / 255))) }
+        pixels[y * windowWidth + x] = (p & 0xFF00_0000) | mix(r0, rgb.0) << 16 | mix(g0, rgb.1) << 8 | mix(b0, rgb.2)
+    }
+
+    /// Only the rows in use go to the screen: the window is as tall as the body.
+    private func present(rows: Int) {
+        var origin = POINT(x: LONG(windowLeft), y: 0)
+        var size = SIZE(cx: LONG(windowWidth), cy: LONG(max(1, rows)))
         var source = POINT(x: 0, y: 0)
         var blend = BLENDFUNCTION(BlendOp: BYTE(AC_SRC_OVER), BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: BYTE(AC_SRC_ALPHA))
         UpdateLayeredWindow(hwnd, screenDC, &origin, &size, memDC, &source, 0, &blend, DWORD(ULW_ALPHA))

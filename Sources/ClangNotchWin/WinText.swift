@@ -1,39 +1,34 @@
 import Foundation
 import WinSDK
 
-/// GDI fonts and text for the pill, in the display's pixels. Sizes elsewhere are in DIPs, the
-/// Mac's points: one DIP is `scale` pixels.
+/// Text for the pill, in the display's pixels. Sizes elsewhere are in DIPs, the Mac's points:
+/// one DIP is `scale` pixels.
 enum WinText {
     enum Face { case ui(ClosedWingMetrics.Weight?), mono }
 
-    static let scale = Double(GetDpiForSystem()) / 96
+    /// Pixels per DIP, set by the pill from its display.
+    private(set) static var scale = 1.0
 
-    private static var fonts: [String: HFONT] = [:]
     private static var masks: [String: TextMask] = [:]
 
-    static func font(_ face: Face, size: Double) -> HFONT? {
-        let px = Int32((size * scale).rounded())
-        let (name, weight): (String, Int32) = {
-            switch face {
-            case .mono: return ("Consolas", 400)
-            case .ui(let w): return ("Segoe UI", w == .semibold ? 600 : w == .medium ? 500 : 400)
-            }
-        }()
-        let key = "\(name)|\(px)|\(weight)"
-        if let font = fonts[key] { return font }
-        let wide = Array(name.utf16) + [0]
-        let font = CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DWORD(DEFAULT_CHARSET), 0, 0,
-                               DWORD(ANTIALIASED_QUALITY), 0, wide)
-        fonts[key] = font
-        return font
+    /// A new scale draws every string again at its size.
+    static func rescale(_ scale: Double) {
+        self.scale = scale
+        masks.removeAll()
     }
 
     /// Drawn once per string, face and size; the pill asks for the same few every frame.
     static func mask(_ text: String, _ face: Face, size: Double) -> TextMask {
         let key = "\(face)|\(size)|\(text)"
         if let mask = masks[key] { return mask }
-        if masks.count > 200 { masks.removeAll() }
-        let mask = TextMask(text, font: font(face, size: size))
+        if masks.count > 300 { masks.removeAll() }
+        let mask: TextMask
+        switch face {
+        case .mono: mask = TextMask(text, mono: true, weight: 400, sizePx: size * scale)
+        case .ui(let weight):
+            mask = TextMask(text, mono: false, weight: weight == .semibold ? 600 : weight == .medium ? 500 : 400,
+                            sizePx: size * scale)
+        }
         masks[key] = mask
         return mask
     }

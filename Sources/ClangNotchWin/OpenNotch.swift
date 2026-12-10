@@ -1,0 +1,161 @@
+import Foundation
+import WinSDK
+
+/// One 세션 줄 of the open notch.
+struct SessionRow: Equatable {
+    let id: String
+    let name: String
+    /// Named short ("Opus 5.5").
+    let model: String?
+    /// "Terminal", "Claude app", "VS Code".
+    let app: String?
+    /// What it does now, or its title when quiet.
+    let activity: String
+    let working: Bool
+}
+
+/// The open notch, drawn into the same body as the wings: the header (the state, how many
+/// sessions, quit) and the sessions' card, the Mac's 에이전트 탭 cut to what Windows reads yet.
+/// Sizes in DIPs, the Mac's points.
+extension Pill {
+    /// The body's width between its top corners (the Mac's 600 pt frame less its 19 pt corners).
+    static let openWidth = 562.0
+    static let maxRows = 6
+    private static let pad = 16.0
+    private static let headerMid = 22.0
+    private static let sectionMid = 58.0
+    private static let cardTop = 72.0
+    private static let rowHeight = 54.0
+
+    static func openHeight(rows: Int) -> Double {
+        rows == 0 ? 44 : cardTop + Double(min(rows, maxRows)) * rowHeight + pad
+    }
+
+    var openHeight: Double { Self.openHeight(rows: sessions.count) }
+
+    private var openLeft: Double { Double(windowWidth) / 2 / scale - Self.openWidth / 2 }
+
+    /// The quit button's box, from the right end of the header.
+    private var quitBox: (x: Double, y: Double, w: Double, h: Double) {
+        (openLeft + Self.openWidth - Self.pad - 36, Self.headerMid - 13, 36, 26)
+    }
+
+    /// A click in the open notch, at a screen point: true when it asks to quit.
+    func clickQuits(at point: POINT) -> Bool {
+        let x = Double(Int(point.x) - windowLeft) / scale, y = Double(point.y) / scale
+        let box = quitBox
+        return x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h
+    }
+
+    private static let clay = (217.0, 119.0, 87.0)
+
+    func drawOpen(alpha: Double) {
+        guard alpha > 0 else { return }
+        let left = openLeft + Self.pad, right = openLeft + Self.openWidth - Self.pad
+        opacity = alpha
+
+        // Header: the state chip, then the Claude icon and the session count; quit at the right.
+        let working = sessions.contains(where: \.working)
+        let state = working ? L("작업 중", "Working") : L("대기 중", "Idle")
+        let stateWidth = Double(WinText.width(state, .ui(.semibold), size: 12))
+        let chipWidth = 12 + 7 + 6 + stateWidth + 12
+        roundRect(left, Self.headerMid - 13, chipWidth, 26, radius: 13, fill: (Pill.white, 0.05), stroke: (Pill.white, 0.22))
+        dot(x: left + 12 + 3.5, y: Self.headerMid, radius: 3.5, rgb: working ? Self.clay : Pill.white, alpha: working ? 1 : 0.45)
+        text(state, .ui(.semibold), size: 12, x: left + 12 + 7 + 6, clip: stateWidth + 2, y: Self.headerMid, rgb: Pill.white, alpha: 0.9)
+        if !sessions.isEmpty {
+            let iconX = left + chipWidth + 18
+            draw(AgentIcon.claude, x: iconX, y: Self.headerMid, size: 14)
+            let count = "\(sessions.count)"
+            text(count, .ui(.semibold), size: 13, x: iconX + 11, clip: 30, y: Self.headerMid, rgb: Pill.white, alpha: 0.9)
+        }
+        let quit = quitBox
+        roundRect(quit.x, quit.y, quit.w, quit.h, radius: 13, fill: (Pill.white, 0.05), stroke: (Pill.white, 0.22))
+        powerGlyph(x: quit.x + quit.w / 2, y: Self.headerMid)
+
+        guard !sessions.isEmpty else { opacity = 1; return }
+
+        // 세션: one card, a row per session.
+        text(L("세션", "Sessions"), .ui(.semibold), size: 12, x: left + 6, clip: 200, y: Self.sectionMid, rgb: Pill.white, alpha: 0.55)
+        let rows = Array(sessions.prefix(Self.maxRows))
+        let cardHeight = Double(rows.count) * Self.rowHeight
+        roundRect(left, Self.cardTop, right - left, cardHeight, radius: 14, fill: (Pill.white, 0.06), stroke: (Pill.white, 0.1))
+        for (index, row) in rows.enumerated() {
+            let top = Self.cardTop + Double(index) * Self.rowHeight
+            if index > 0 { roundRect(left + 14, top, right - left - 28, 1 / scale, radius: 0, fill: (Pill.white, 0.08), stroke: nil) }
+            draw(row, left: left, right: right, top: top)
+        }
+        opacity = 1
+    }
+
+    private func draw(_ row: SessionRow, left: Double, right: Double, top: Double) {
+        draw(AgentIcon.claude, x: left + 22, y: top + Self.rowHeight / 2, size: 16)
+        let textLeft = left + 44, nameMid = top + 18
+        let nameWidth = min(Double(WinText.width(row.name, .ui(.semibold), size: 13)), (right - textLeft) * 0.5)
+        text(row.name, .ui(.semibold), size: 13, x: textLeft, clip: nameWidth + 1, y: nameMid, rgb: Pill.white, alpha: 0.95)
+        var x = textLeft + nameWidth + 8
+        if let model = row.model {
+            x += chip(model, x: x, y: nameMid, rgb: Self.clay, filled: true) + 6
+        }
+        if let app = row.app {
+            _ = chip(app, x: x, y: nameMid, rgb: Pill.white, filled: false)
+        }
+        text(row.activity, .ui(nil), size: 12, x: textLeft, clip: right - 14 - textLeft, y: top + 38,
+             rgb: row.working ? Self.clay : Pill.white, alpha: row.working ? 0.95 : 0.55)
+    }
+
+    /// A small capsule with a word in it; returns its width.
+    private func chip(_ label: String, x: Double, y: Double, rgb: (Double, Double, Double), filled: Bool) -> Double {
+        let w = Double(WinText.width(label, .ui(.medium), size: 11)) + 14
+        roundRect(x, y - 9, w, 18, radius: 5, fill: filled ? (rgb, 0.16) : nil, stroke: filled ? nil : (Pill.white, 0.25))
+        text(label, .ui(.medium), size: 11, x: x + 7, clip: w - 7, y: y, rgb: rgb, alpha: filled ? 1 : 0.75)
+        return w
+    }
+
+    // MARK: Shapes
+
+    /// Every pixel of a box (DIPs) inside the body, with its centre in pixels.
+    private func paint(_ x: Double, _ y: Double, _ w: Double, _ h: Double, rgb: (Double, Double, Double),
+                       coverage: (Double, Double) -> Double) {
+        let (bodyLeft, bodyRight) = bodyEdges()
+        let x0 = max(bodyLeft, Int((x * scale).rounded(.down)) - 1), x1 = min(bodyRight, Int(((x + w) * scale).rounded(.up)) + 1)
+        let y0 = max(0, Int((y * scale).rounded(.down)) - 1), y1 = min(bodyBottom, Int(((y + h) * scale).rounded(.up)) + 1)
+        guard x0 < x1, y0 < y1 else { return }
+        for yy in y0..<y1 {
+            for xx in x0..<x1 {
+                let c = coverage(Double(xx) + 0.5, Double(yy) + 0.5) * opacity
+                if c > 0 { lay(xx, yy, rgb: rgb, coverage: min(c, 1)) }
+            }
+        }
+    }
+
+    /// A rounded box, filled and/or outlined with a one-pixel line.
+    private func roundRect(_ x: Double, _ y: Double, _ w: Double, _ h: Double, radius: Double,
+                           fill: ((Double, Double, Double), Double)?, stroke: ((Double, Double, Double), Double)?) {
+        let s = scale, r = min(radius, w / 2, h / 2) * s
+        let cx = (x + w / 2) * s, cy = (y + h / 2) * s, hw = w * s / 2, hh = h * s / 2
+        func distance(_ px: Double, _ py: Double) -> Double {
+            let qx = abs(px - cx) - (hw - r), qy = abs(py - cy) - (hh - r)
+            return (max(qx, 0) * max(qx, 0) + max(qy, 0) * max(qy, 0)).squareRoot() + min(max(qx, qy), 0) - r
+        }
+        if let (rgb, alpha) = fill {
+            paint(x, y, w, h, rgb: rgb) { px, py in min(max(0.5 - distance(px, py), 0), 1) * alpha }
+        }
+        if let (rgb, alpha) = stroke {
+            paint(x, y, w, h, rgb: rgb) { px, py in min(max(1 - abs(distance(px, py) + 0.5), 0), 1) * alpha }
+        }
+    }
+
+    /// The power symbol: a ring open at the top and a stroke down into it.
+    private func powerGlyph(x: Double, y: Double) {
+        let s = scale, cx = x * s, cy = (y + 0.5) * s, r = 5.5 * s, half = 0.75 * s
+        paint(x - 8, y - 8, 16, 16, rgb: Pill.white) { px, py in
+            let dx = px - cx, dy = py - cy
+            let angle = atan2(dx, -dy)
+            let ring = abs(angle) > 0.75 ? min(max(half - abs((dx * dx + dy * dy).squareRoot() - r) + 0.5, 0), 1) : 0
+            let along = min(max(-dy, 1.5 * s), r + 1.5 * s)
+            let d = (dx * dx + (dy + along) * (dy + along)).squareRoot()
+            let bar = min(max(half - d + 0.5, 0), 1)
+            return max(ring, bar) * 0.8
+        }
+    }
+}
