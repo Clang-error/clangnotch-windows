@@ -19,17 +19,38 @@ enum Setting: String, CaseIterable {
 
 final class SettingsStore {
     private static let file = ClaudeUsage.folder.appendingPathComponent("settings.json")
-    private var values: [String: Bool] =
-        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String: Bool].self, from: $0) } ?? [:]
+    private var values: [String: Any] =
+        (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+
+    init() { applyLanguage() }
 
     subscript(_ setting: Setting) -> Bool {
-        get { values[setting.rawValue] ?? setting.defaultValue }
+        get { values[setting.rawValue] as? Bool ?? setting.defaultValue }
         set {
             values[setting.rawValue] = newValue
-            guard let data = try? JSONEncoder().encode(values) else { return }
-            try? FileManager.default.createDirectory(at: ClaudeUsage.folder, withIntermediateDirectories: true)
-            try? data.write(to: Self.file, options: .atomic)
+            save()
         }
+    }
+
+    /// 표시 언어: "system", "ko" or "en", the Mac's `settingsLanguage` values.
+    var language: String {
+        get { values["language"] as? String ?? "system" }
+        set {
+            values["language"] = newValue
+            save()
+            applyLanguage()
+        }
+    }
+
+    /// The shared `L` reads the Mac's key from the defaults; a registered value lives only in memory.
+    private func applyLanguage() {
+        UserDefaults.standard.register(defaults: ["settingsLanguage": language])
+    }
+
+    private func save() {
+        guard let data = try? JSONSerialization.data(withJSONObject: values, options: [.prettyPrinted, .sortedKeys]) else { return }
+        try? FileManager.default.createDirectory(at: ClaudeUsage.folder, withIntermediateDirectories: true)
+        try? data.write(to: Self.file, options: .atomic)
     }
 }
 

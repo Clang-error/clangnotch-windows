@@ -34,6 +34,8 @@ final class SettingsWindow {
     private enum Kind {
         case toggle(Setting)
         case login
+        /// 표시 언어: the chosen one, which opens a menu of the three.
+        case language
         /// The agent's name, what it has now, and its switch.
         case identity(ClosedWingAgent, Setting)
     }
@@ -56,7 +58,18 @@ final class SettingsWindow {
         case page(Page)
         case toggle(Setting)
         case login
+        case language
         case minimize, close
+    }
+
+    private static let languages = ["system", "ko", "en"]
+
+    private static func languageName(_ code: String) -> String {
+        switch code {
+        case "ko": return "한국어"
+        case "en": return "English"
+        default: return L("시스템 언어를 따름", "Follow system")
+        }
     }
 
     /// The line under an agent's name ("세션 3개, 계정 감지됨"), from the app's watchers.
@@ -79,6 +92,8 @@ final class SettingsWindow {
 
     // MARK: Window
 
+    private static var title: String { L("ClangNotch 설정", "ClangNotch Settings") }
+
     func show() {
         if let hwnd {
             if IsIconic(hwnd) { ShowWindow(hwnd, SW_RESTORE) }
@@ -94,7 +109,7 @@ final class SettingsWindow {
         }
         wc.hInstance = instance
         wc.hCursor = LoadCursorW(nil, UnsafePointer<WCHAR>(bitPattern: 32512))
-        let title = Array(L("ClangNotch 설정", "ClangNotch Settings").utf16) + [0]
+        let title = Array(Self.title.utf16) + [0]
         className.withUnsafeBufferPointer { name in
             wc.lpszClassName = name.baseAddress
             RegisterClassExW(&wc)
@@ -179,6 +194,9 @@ final class SettingsWindow {
         case UINT(WM_LBUTTONUP):
             if let action = action(at: local(lParam, screen: false)) { perform(action) }
             return 0
+        case UINT(WM_COMMAND):
+            pickedLanguage(Int(wParam & 0xFFFF))
+            return 0
         case UINT(WM_KEYDOWN) where wParam == WPARAM(VK_ESCAPE):
             perform(.close)
             return 0
@@ -217,9 +235,31 @@ final class SettingsWindow {
             settings[setting].toggle()
             changed(setting)
         case .login: LoginItem.set(!LoginItem.isOn)
+        case .language: pickLanguage()
         case .minimize: ShowWindow(hwnd, SW_MINIMIZE)
         case .close: DestroyWindow(hwnd)
         }
+        InvalidateRect(hwnd, nil, false)
+    }
+
+    /// The menu Windows draws for a choice, under the chosen value and lined up with its right edge.
+    private func pickLanguage() {
+        guard let box = languageBox, let menu = CreatePopupMenu() else { return }
+        defer { DestroyMenu(menu) }
+        for (index, code) in Self.languages.enumerated() {
+            let checked = code == settings.language ? MF_CHECKED : MF_UNCHECKED
+            AppendMenuW(menu, UINT(MF_STRING | checked), UINT_PTR(index + 1), Array(Self.languageName(code).utf16) + [0])
+        }
+        var point = POINT(x: LONG(((box.x + box.w) * canvas.scale).rounded()), y: LONG(((box.y + box.h + 4) * canvas.scale).rounded()))
+        ClientToScreen(hwnd, &point)
+        // The pick comes back as WM_COMMAND with the item's id.
+        TrackPopupMenu(menu, UINT(TPM_RIGHTALIGN), point.x, point.y, 0, hwnd, nil)
+    }
+
+    private func pickedLanguage(_ id: Int) {
+        guard Self.languages.indices.contains(id - 1) else { return }
+        settings.language = Self.languages[id - 1]
+        SetWindowTextW(hwnd, Array(Self.title.utf16) + [0])
         InvalidateRect(hwnd, nil, false)
     }
 
@@ -228,7 +268,10 @@ final class SettingsWindow {
     private func sections(_ page: Page) -> [Section] {
         switch page {
         case .general:
-            return [Section(header: L("시작", "Startup"), rows: [Row(title: L("로그인 시 실행", "Launch at login"), kind: .login)])]
+            return [
+                Section(rows: [Row(title: L("표시 언어", "Display language"), kind: .language)]),
+                Section(header: L("시작", "Startup"), rows: [Row(title: L("로그인 시 실행", "Launch at login"), kind: .login)]),
+            ]
         case .notch:
             return [Section(header: L("열기", "Opening"), rows: [
                 Row(title: L("전체 화면에서도 표시", "Show in full screen"),
@@ -434,6 +477,9 @@ final class SettingsWindow {
             drawText(row, left: left, top: top, width: width, alpha: fade)
             drawSwitch(LoginItem.isOn, x: switchX, y: switchY, alpha: fade)
             hits.append((switchX - 6, switchY - 6, Self.switchWidth + 12, 34, .login))
+        case .language:
+            drawText(row, left: left, top: top, width: width, alpha: 1)
+            drawPicker(Self.languageName(settings.language), right: left + width - 12, middle: top + height / 2)
         }
     }
 
@@ -444,6 +490,24 @@ final class SettingsWindow {
         for (index, line) in lines.enumerated() {
             canvas.text(line, size: 11, x: left + 12, y: top + 9 + 17 + 2 + 7.5 + Double(index) * 15, rgb: secondary, alpha: alpha)
         }
+    }
+
+    /// Where the language's value sits, for its menu to open under.
+    private var languageBox: (x: Double, y: Double, w: Double, h: Double)?
+
+    /// The Mac's menu picker: the value and an up-down chevron, a faint box under it on hover.
+    private func drawPicker(_ value: String, right: Double, middle: Double) {
+        let textWidth = canvas.textWidth(value, size: 13)
+        let w = textWidth + 8 + 8 + 16, h = 24.0, x = right - w + 6, y = middle - h / 2
+        languageBox = (x, y, w, h)
+        if hovering(.language) { canvas.roundRect(x, y, w, h, radius: 6, fill: (primary, 0.06)) }
+        canvas.text(value, size: 13, x: x + 8, y: middle, rgb: secondary)
+        let cx = x + 8 + textWidth + 8 + 4
+        for (dy, flip) in [(-3.5, -1.0), (3.5, 1.0)] {
+            canvas.line(cx - 3, middle + dy - 1.5 * flip, cx, middle + dy + 1.5 * flip, width: 1.2, rgb: secondary)
+            canvas.line(cx, middle + dy + 1.5 * flip, cx + 3, middle + dy - 1.5 * flip, width: 1.2, rgb: secondary)
+        }
+        hits.append((x, y, w, h, .language))
     }
 
     /// The Mac's switch: a 38 × 22 capsule, the knob at the end it's turned to.
