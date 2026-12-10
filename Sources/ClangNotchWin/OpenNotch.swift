@@ -54,16 +54,27 @@ extension Pill {
 
     private var openLeft: Double { Double(windowWidth) / 2 / scale - Self.openWidth / 2 }
 
-    /// The quit button's box, from the right end of the header.
-    private var quitBox: (x: Double, y: Double, w: Double, h: Double) {
-        (openLeft + Self.openWidth - Self.pad - 36, Self.headerMid - 13, 36, 26)
+    enum HeaderButton: CaseIterable { case settings, quit }
+
+    /// The Mac's control group at the right end of the header: a capsule of 26-wide cells.
+    private static let cellWidth = 26.0, cellInset = 2.0
+
+    private var controlsBox: (x: Double, y: Double, w: Double, h: Double) {
+        let w = Double(HeaderButton.allCases.count) * Self.cellWidth + 2 * Self.cellInset
+        return (openLeft + Self.openWidth - Self.pad - w, Self.headerMid - 13, w, 26)
     }
 
-    /// A click in the open notch, at a screen point: true when it asks to quit.
-    func clickQuits(at point: POINT) -> Bool {
+    private func cellMid(_ button: HeaderButton) -> Double {
+        let index = Double(HeaderButton.allCases.firstIndex(of: button) ?? 0)
+        return controlsBox.x + Self.cellInset + (index + 0.5) * Self.cellWidth
+    }
+
+    /// The header button at a screen point in the open notch.
+    func headerButton(at point: POINT) -> HeaderButton? {
         let x = Double(Int(point.x) - windowLeft) / scale, y = Double(point.y) / scale
-        let box = quitBox
-        return x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h
+        let box = controlsBox
+        guard y >= box.y, y <= box.y + box.h else { return nil }
+        return HeaderButton.allCases.first { abs(x - cellMid($0)) <= Self.cellWidth / 2 }
     }
 
     /// The 세션 줄 at a screen point in the open notch, for a click to bring its window forward.
@@ -88,7 +99,7 @@ extension Pill {
         let left = openLeft + Self.pad, right = openLeft + Self.openWidth - Self.pad
         opacity = alpha
 
-        // Header: the state chip, then the Claude icon and the session count; quit at the right.
+        // Header: the state chip, then each agent's icon and session count; settings and quit at the right.
         let working = sessions.contains(where: \.working)
         let state = working ? L("작업 중", "Working") : L("대기 중", "Idle")
         let stateWidth = Double(WinText.width(state, .ui(.semibold), size: 12))
@@ -106,9 +117,12 @@ extension Pill {
             text(number, .ui(.semibold), size: 13, x: iconX + 11, clip: width + 2, y: Self.headerMid, rgb: Pill.white, alpha: 0.9)
             iconX += 11 + width + 18
         }
-        let quit = quitBox
-        roundRect(quit.x, quit.y, quit.w, quit.h, radius: 13, fill: (Pill.white, 0.05), stroke: (Pill.white, 0.22))
-        powerGlyph(x: quit.x + quit.w / 2, y: Self.headerMid)
+        let controls = controlsBox
+        roundRect(controls.x, controls.y, controls.w, controls.h, radius: 13, fill: (Pill.white, 0.05), stroke: (Pill.white, 0.22))
+        opacity = alpha * 0.75
+        draw(.gear, x: cellMid(.settings), y: Self.headerMid, size: 13.3)
+        opacity = alpha
+        powerGlyph(x: cellMid(.quit), y: Self.headerMid)
 
         if !limits.isEmpty {
             text(L("한도", "Limits"), .ui(.semibold), size: 12, x: left + 6, clip: 200, y: Self.headerBottom + Self.titleMid,
@@ -208,7 +222,7 @@ extension Pill {
             let along = min(max(-dy, 1.5 * s), r + 1.5 * s)
             let d = (dx * dx + (dy + along) * (dy + along)).squareRoot()
             let bar = min(max(half - d + 0.5, 0), 1)
-            return max(ring, bar) * 0.8
+            return max(ring, bar) * 0.5
         }
     }
 }

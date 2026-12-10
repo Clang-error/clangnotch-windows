@@ -17,6 +17,11 @@ final class QuestionNotice {
     var seenPending = false
     /// 터미널 열기 or GUI 열기, as for the 완료 드롭다운.
     var goTitle = ""
+    var agent = ClosedWingAgent.claude
+    /// Codex's are read from its session and answered in Codex: the dropdown only shows them.
+    var answerable = true
+    /// The asking call's id, for a Codex question.
+    var requestId = ""
 
     init(sessionId: String, label: SessionLabel, questions: [AgentInputQuestion], input: [String: Any], receivedAt: Date) {
         self.sessionId = sessionId

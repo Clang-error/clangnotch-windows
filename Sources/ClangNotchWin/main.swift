@@ -246,7 +246,7 @@ func finished(_ turn: CompletedTurn, agent: ClosedWingAgent, now: Date) {
     }
     let title = window == nil ? L("확인", "OK") : goTitle(turn.sessionId)
     let notice = DoneNotice(turn: turn, agent: agent, label: label(for: turn.sessionId), window: window, buttonTitle: title, at: now)
-    if permissions.first != nil || questions.first != nil {
+    if permissions.first != nil || questions.first != nil || codexQuestion != nil {
         pendingDone = notice
     } else {
         dropDone(notice, now: now)
@@ -256,6 +256,7 @@ func finished(_ turn: CompletedTurn, agent: ClosedWingAgent, now: Date) {
 
 /// The way to the session's window: its app for the desktop app and VS Code, else its terminal.
 func goTitle(_ sessionId: String) -> String {
+    if codex.owns(sessionId) { return codex.isApp(sessionId) ? L("GUI 열기", "Open app") : L("터미널 열기", "Open terminal") }
     let entrypoint = claude.entrypoint(for: sessionId)
     return entrypoint == .desktop || entrypoint == .vscode ? L("GUI 열기", "Open app") : L("터미널 열기", "Open terminal")
 }
@@ -307,6 +308,26 @@ SettingsWindow.shared.changed = { setting in
     }
 }
 
+/// The Codex question on show, as the Mac shows one when it can't answer from the notch.
+var codexQuestion: QuestionNotice?
+/// Folded with ✕: it stays away; another question from Codex comes down.
+var dismissedCodexQuestions: Set<String> = []
+
+func followCodexQuestion(now: Date) {
+    guard settings[.codex], let (id, request) = codex.question, !request.questions.isEmpty,
+          !dismissedCodexQuestions.contains(request.id) else {
+        codexQuestion = nil
+        return
+    }
+    guard codexQuestion?.requestId != request.id else { return }
+    let notice = QuestionNotice(sessionId: id, label: codex.label(for: id), questions: request.questions, input: [:], receivedAt: now)
+    notice.agent = .codex
+    notice.answerable = false
+    notice.requestId = request.id
+    notice.goTitle = goTitle(id)
+    codexQuestion = notice
+}
+
 /// The 권한 드롭다운 for the oldest request, else the 질문 드롭다운; when the last one goes, a Done
 /// that waited or the fold. The open notch shows none: they come down once it closes.
 func updateDropdown(now: Date) {
@@ -317,7 +338,7 @@ func updateDropdown(now: Date) {
         if pill.peekDown, case .done(let notice) = pill.peek { pendingDone = notice }
         pill.drop(.permission(first), now: now)
         peekFoldAt = nil
-    } else if let question = questions.first {
+    } else if let question = questions.first ?? codexQuestion {
         if pill.peekDown, case .question(let shown) = pill.peek, shown === question { return }
         if pill.peekDown, case .done(let notice) = pill.peek { pendingDone = notice }
         pill.drop(.question(question), now: now)
@@ -391,8 +412,10 @@ while true {
                 switch hit {
                 case .close:
                     questions.release(notice)
+                    if notice.agent == .codex { dismissedCodexQuestions.insert(notice.requestId); codexQuestion = nil }
                 case .terminal:
                     questions.release(notice)
+                    if notice.agent == .codex { dismissedCodexQuestions.insert(notice.requestId); codexQuestion = nil }
                     if let window = SessionWindow.find(session: notice.sessionId) { SessionWindow.focus(window) }
                 case .back:
                     notice.step = max(0, notice.step - 1)
@@ -420,7 +443,13 @@ while true {
         } else {
             var cursor = POINT()
             GetCursorPos(&cursor)
-            if pill.clickQuits(at: cursor) { quit() }
+            switch pill.headerButton(at: cursor) {
+            case .settings?:
+                pill.close()
+                SettingsWindow.shared.show()
+            case .quit?: quit()
+            case nil: break
+            }
             if let id = pill.sessionHit(at: cursor), let window = SessionWindow.find(session: id) {
                 pill.close()
                 SessionWindow.focus(window)
@@ -472,6 +501,7 @@ while true {
             }
             if settings[.claude], settings[.claudeUsage] { claudeUsage.poll(now: now) }
             questions.poll(now: now) { claude.asking(in: $0) }
+            followCodexQuestion(now: now)
             permissions.poll(now: now) { claude.toolLanded(in: $0.sessionId, tool: $0.toolName, since: $0.receivedAt) }
             updateDropdown(now: now)
             if settings[.claude], let done = claude.lastDone, done.turn.id != handledDone {

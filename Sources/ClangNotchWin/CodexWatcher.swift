@@ -82,6 +82,18 @@ final class CodexWatcher {
         cwd.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? cwd
     }
 
+    /// The question waiting on an answer, the one asked last, for the 질문 드롭다운.
+    var question: (sessionId: String, request: CodexInputRequest)? {
+        sessions.compactMap { id, watched in
+            watched.state.pendingInputRequest.map { (id, $0, watched.state.lastUpdateTime ?? .distantPast) }
+        }
+        .max { $0.2 < $1.2 }
+        .map { ($0.0, $0.1) }
+    }
+
+    /// The Codex app or VS Code, not a terminal.
+    func isApp(_ id: String) -> Bool { sessions[id].map { Self.app($0.session) != "Terminal" } ?? false }
+
     /// The Mac's `SessionAppDestination.codex(originator:source:)` labels.
     private static func app(_ session: CodexSession) -> String? {
         let origin = session.originator.lowercased()

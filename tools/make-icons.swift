@@ -57,9 +57,15 @@ for (name, symbol, tint) in tiles {
     let (w, bytes) = rgba(cg)
     settings += line(name, w, bytes)
 }
+// The open notch's settings cell: the Mac's `gearshape` at 10 pt semibold, drawn white.
+let gear = Image(systemName: "gearshape").font(.system(size: 36, weight: .semibold)).foregroundStyle(.white)
+    .frame(width: 48, height: 48)
+guard let gearImage = MainActor.assumeIsolated({ ImageRenderer(content: gear).cgImage }) else { fatalError("can't draw gearshape") }
+let (gearSize, gearBytes) = rgba(gearImage)
+settings += line("gear", gearSize, gearBytes)
 guard let app = NSImage(contentsOfFile: "external/clangnotch/icon.png")?.cgImage(forProposedRect: nil, context: nil, hints: nil)
 else { fatalError("can't read the app icon") }
 let (appSize, appBytes) = rgba(app, size: 96)
 settings += line("app", appSize, appBytes) + "}\n"
 try! settings.write(toFile: "Sources/ClangNotchWin/SettingsIcons.swift", atomically: true, encoding: .utf8)
-print("wrote \(icons.count) agent icon(s), \(tiles.count + 1) settings icon(s)")
+print("wrote \(icons.count) agent icon(s), \(tiles.count + 2) settings icon(s)")

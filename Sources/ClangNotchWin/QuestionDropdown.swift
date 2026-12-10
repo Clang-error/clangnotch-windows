@@ -4,10 +4,17 @@ import WinSDK
 /// The Mac's 질문 드롭다운 (`QuestionOptionsView` under `questionHeader`), as wide as the open
 /// notch: 질문 beside the notch, the session named as the 완료 드롭다운 names it, then one question
 /// at a time with its options; a single pick goes on by itself, a multi-select one with 다음 or 보내기. Typing an
-/// answer of one's own stays in Claude's picker.
+/// answer of one's own stays in Claude's picker. A Codex question is only shown, as the Mac shows one it can't
+/// answer: every question with its options as a list, and the way to Codex.
 extension Pill {
     private static let orange = (255.0, 149.0, 0.0)
     private static let claude = (230.0, 102.0, 25.0)
+    /// The Codex glow's blue, the Mac's colour for a Codex question.
+    private static let codex = (51.0, 127.5, 255.0)
+
+    private static func accent(_ notice: QuestionNotice) -> (Double, Double, Double) {
+        notice.agent == .codex ? codex : claude
+    }
     private static let sessionTop = 32.0 + 8
     private static let sessionLine = 20.0
     private static let groupLine = 14.0
@@ -58,8 +65,24 @@ extension Pill {
             + 8 + 1 + 8 + layout.options.map(Self.optionHeight).reduce(0, +) + Double(layout.options.count - 1) * 5
     }
 
+    /// A shown-only question block: its header when there are several, the question, a rule, the
+    /// options as a list.
+    private func listedHeight(_ notice: QuestionNotice, _ index: Int) -> Double {
+        let question = notice.questions[index], layout = layouts(notice)[index]
+        let header = notice.questions.count > 1 || question.multiSelect ? Self.groupLine + 4 : 0
+        let options = layout.options.map { Double($0.label.count) * Self.labelLine
+            + ($0.description.isEmpty ? 0 : 2 + Double($0.description.count) * Self.descriptionLine) }
+        return header + Double(layout.question.count) * Self.questionLine + 8 + 1 + 8
+            + options.reduce(0, +) + Double(max(0, options.count - 1)) * 5
+    }
+
     /// Sized once for the tallest question, and no taller than the open notch at its most.
     func questionHeight(_ notice: QuestionNotice) -> Double {
+        if !notice.answerable {
+            let body = notice.questions.indices.map { listedHeight(notice, $0) }.reduce(0, +)
+                + Double(max(0, notice.questions.count - 1)) * (10 + 1 + 10)
+            return min(questionTop(notice) + body + 10 + Self.footerHeight + 12, Self.openHeight(rows: Self.maxRows, limits: 0))
+        }
         let tallest = zip(notice.questions, layouts(notice)).map { blockHeight($0, $1) }.max() ?? 0
         return min(questionTop(notice) + tallest + 10 + Self.footerHeight + 12, Self.openHeight(rows: Self.maxRows, limits: 0))
     }
@@ -111,6 +134,7 @@ extension Pill {
         if Self.inside(questionClose, x, y) { return .close }
         let go = goBox(notice, title: notice.goTitle)
         if Self.inside(go, x, y) { return .terminal }
+        guard notice.answerable else { return nil }
         if let next = nextBox(notice, before: go), Self.inside(next, x, y), nextReady(notice) { return .next }
         if let back = backBox(notice), Self.inside(back, x, y) { return .back }
         for (index, box) in optionBoxes(notice).enumerated() where Self.inside(box, x, y) { return .option(index) }
@@ -123,10 +147,10 @@ extension Pill {
         let question = notice.questions[notice.step], layout = layouts(notice)[notice.step]
         let width = questionRight - questionLeft
 
-        // Claude and 질문 beside the notch; ✕ leaves it to Claude's picker.
+        // The agent and 질문 beside the notch; ✕ leaves it to the agent's own picker.
         popIn(age: age, alpha: alpha, box: (questionLeft - 4, 0, width + 8, 32)) {
-            draw(AgentIcon.claude, x: questionLeft + 6.5, y: 16, size: 13)
-            text(L("질문", "Question"), .ui(.semibold), size: 12, x: questionLeft + 19, clip: 100, y: 16, rgb: Self.claude, alpha: 1)
+            draw(AgentIcon.of(notice.agent), x: questionLeft + 6.5, y: 16, size: 13)
+            text(L("질문", "Question"), .ui(.semibold), size: 12, x: questionLeft + 19, clip: 100, y: 16, rgb: Self.accent(notice), alpha: 1)
             let close = questionClose
             roundRect(close.x, close.y, close.w, close.h, radius: 11, fill: (Pill.white, hovering(close) ? 0.14 : 0.08), stroke: nil)
             cross(x: close.x + 11, y: 16)
@@ -148,6 +172,12 @@ extension Pill {
         if !label.folder.isEmpty, x < questionRight {
             text(label.folder, .ui(hasTitle ? nil : .semibold), size: 15, x: x, clip: questionRight - x, y: sessionMid,
                  rgb: Pill.white, alpha: hasTitle ? 0.7 : 1)
+        }
+
+        guard notice.answerable else {
+            drawListed(notice, alpha: alpha)
+            opacity = 1
+            return
         }
 
         // The question.
@@ -196,6 +226,58 @@ extension Pill {
         terminalGlyph(x: go.x + 14, y: mid)
         text(goTitle, .ui(.semibold), size: 12.5, x: go.x + 14 + 13 + 5, clip: go.w, y: mid, rgb: Pill.white, alpha: 1)
         opacity = 1
+    }
+
+    /// Every question with its options as a dotted list, then where to answer and the way there.
+    private func drawListed(_ notice: QuestionNotice, alpha: Double) {
+        let width = questionRight - questionLeft, limit = footerTop(notice) - 10, accent = Self.accent(notice)
+        var y = questionTop(notice)
+        for (index, question) in notice.questions.enumerated() {
+            let layout = layouts(notice)[index]
+            if index > 0 {
+                y += 10
+                guard y < limit else { break }
+                roundRect(questionLeft, y, width, 1, radius: 0, fill: (Pill.white, 0.1), stroke: nil)
+                y += 11
+            }
+            if notice.questions.count > 1 || question.multiSelect {
+                let header = question.multiSelect ? L("\(question.header) (복수 선택)", "\(question.header) (multiple choice)") : question.header
+                text(header, .ui(.semibold), size: 10.5, x: questionLeft, clip: width, y: y + Self.groupLine / 2, rgb: accent, alpha: 1)
+                y += Self.groupLine + 4
+            }
+            for line in layout.question where y + Self.questionLine <= limit {
+                text(line, .ui(nil), size: 12.5, x: questionLeft, clip: width, y: y + Self.questionLine / 2, rgb: Pill.white, alpha: 0.8)
+                y += Self.questionLine
+            }
+            y += 8
+            roundRect(questionLeft, y, width, 1, radius: 0, fill: (Pill.white, 0.1), stroke: nil)
+            y += 1 + 8
+            for (optionIndex, option) in layout.options.enumerated() {
+                if optionIndex > 0 { y += 5 }
+                let textX = questionLeft + 9
+                for (lineIndex, label) in option.label.enumerated() where y + Self.labelLine <= limit {
+                    if lineIndex == 0 { dot(x: questionLeft + 2, y: y + Self.labelLine / 2, radius: 2, rgb: Pill.white, alpha: 0.5) }
+                    text(label, .ui(nil), size: 13, x: textX, clip: questionRight - textX, y: y + Self.labelLine / 2, rgb: Pill.white, alpha: 0.85)
+                    y += Self.labelLine
+                }
+                if !option.description.isEmpty { y += 2 }
+                for description in option.description where y + Self.descriptionLine <= limit {
+                    text(description, .ui(nil), size: 12, x: textX, clip: questionRight - textX, y: y + Self.descriptionLine / 2,
+                         rgb: Pill.white, alpha: 0.5)
+                    y += Self.descriptionLine
+                }
+            }
+        }
+
+        opacity = alpha
+        let mid = footerTop(notice) + Self.footerHeight / 2
+        let name = notice.agent == .codex ? "Codex" : "Claude"
+        text(L("\(name)에서 답하기", "Answer in \(name)"), .ui(nil), size: 11.5, x: questionLeft, clip: width / 2, y: mid,
+             rgb: Pill.white, alpha: 0.4)
+        let go = goBox(notice, title: notice.goTitle)
+        roundRect(go.x, go.y, go.w, go.h, radius: 10, fill: (Pill.white, hovering(go) ? 0.18 : 0.12), stroke: nil)
+        terminalGlyph(x: go.x + 14, y: mid)
+        text(notice.goTitle, .ui(.semibold), size: 12.5, x: go.x + 14 + 13 + 5, clip: go.w, y: mid, rgb: Pill.white, alpha: 1)
     }
 
     /// One option: its row, its circle or box, the label and the description.

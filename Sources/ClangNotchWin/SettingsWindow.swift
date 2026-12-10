@@ -97,7 +97,7 @@ final class SettingsWindow {
     func show() {
         if let hwnd {
             if IsIconic(hwnd) { ShowWindow(hwnd, SW_RESTORE) }
-            SetForegroundWindow(hwnd)
+            bringForward()
             return
         }
         let instance = GetModuleHandleW(nil)
@@ -125,7 +125,17 @@ final class SettingsWindow {
         DwmExtendFrameIntoClientArea(hwnd, &margins)
         place(scale: Double(GetDpiForWindow(hwnd)) / 96, centred: true)
         ShowWindow(hwnd, SW_SHOWNORMAL)
+        bringForward()
+    }
+
+    /// Opened from the notch, which never takes focus, Windows keeps the app in front where it is;
+    /// joined to that app's input for the moment, the window may come forward as the click asked.
+    private func bringForward() {
+        let front = GetWindowThreadProcessId(GetForegroundWindow(), nil), me = GetCurrentThreadId()
+        let joined = front != 0 && front != me && AttachThreadInput(me, front, true)
         SetForegroundWindow(hwnd)
+        BringWindowToTop(hwnd)
+        if joined { AttachThreadInput(me, front, false) }
     }
 
     /// Redrawn while open, for the session counts.
