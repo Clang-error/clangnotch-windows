@@ -5,6 +5,11 @@ import WinSDK
 SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT(bitPattern: -4))
 
 let demo = CommandLine.arguments.contains("--demo")
+// One copy: the login item and a start by hand would make two notches.
+if !demo {
+    _ = CreateMutexW(nil, false, Array("Local\\ClangNotchWin".utf16) + [0])
+    if GetLastError() == DWORD(ERROR_ALREADY_EXISTS) { exit(0) }
+}
 let pill = Pill()
 /// A click on the notch, for the loop to act on.
 var clicked = false
@@ -17,6 +22,25 @@ pill.create { hwnd, message, wParam, lParam in
     default: return DefWindowProcW(hwnd, message, wParam, lParam)
     }
 }
+/// A click on the tray icon, for the loop to show its menu, and what was picked in it.
+var trayClicked = false
+var trayPicked: Tray.Command?
+let tray = Tray()
+tray.create { hwnd, message, wParam, lParam in
+    if message == Tray.message {
+        let event = UINT(UInt(bitPattern: Int(lParam)) & 0xFFFF)
+        if event == UINT(WM_LBUTTONUP) || event == UINT(WM_RBUTTONUP) { trayClicked = true }
+        return 0
+    }
+    if message == UINT(WM_COMMAND) { trayPicked = Tray.Command(rawValue: Int(wParam & 0xFFFF)); return 0 }
+    if message == Tray.taskbarCreated { tray.add(); return 0 }
+    return DefWindowProcW(hwnd, message, wParam, lParam)
+}
+
+func quit() -> Never {
+    tray.remove()
+    exit(0)
+}
 
 /// The window lets clicks through except over the notch, as the Mac's panel toggles
 /// `ignoresMouseEvents` from the cursor's place.
@@ -27,7 +51,10 @@ var leftOpenAt: Date?
 var peekFoldAt: Date?
 /// A finish whose session is in front shows Done in the wings for 3 s instead of the dropdown.
 var doneFlashAt: Date?
+var doneFlashAgent = ClosedWingAgent.claude
 var handledDone: Foundation.UUID?
+var handledCodexDone: Foundation.UUID?
+var handledGeminiDone: Foundation.UUID?
 /// A Done that came while a request held the dropdown: it comes down after, if still fresh.
 var pendingDone: DoneNotice?
 func track(now: Date) {
@@ -76,15 +103,18 @@ struct LabelPace {
 var labelPace = LabelPace()
 
 let claude = ClaudeWatcher()
+let codex = CodexWatcher()
+let gemini = GeminiWatcher()
+let geminiLimits = GeminiLimits()
 let hookServer = HookServer()
 let claudeUsage = ClaudeUsage()
 let permissions = PermissionQueue()
 let questions = QuestionQueue()
 
 /// The facts the shared wing layout reads, gathered as the Mac's `closedWingInput` gathers them.
-func wingInput(_ watcher: ClaudeWatcher, now: Date) -> ClosedWingInput {
+func wingInput(now: Date) -> ClosedWingInput {
     var input = ClosedWingInput()
-    if let state = watcher.current {
+    if settings[.claude], let state = claude.current {
         let tool: (ClaudeToolExecution) -> ClosedWingInput.Tool = {
             .init(name: $0.displayName, isRunning: $0.isRunning, duration: $0.isRunning ? "" : $0.formattedDuration)
         }
@@ -98,8 +128,40 @@ func wingInput(_ watcher: ClaudeWatcher, now: Date) -> ClosedWingInput {
         input.claude.iconCount = 1
         input.claude.turnStart = state.turnStartTime
     }
-    if let at = doneFlashAt, now.timeIntervalSince(at) < 3 { input.done = .claude }
+    if settings[.codex], let state = codex.current {
+        let tool: (CodexToolExecution) -> ClosedWingInput.Tool = {
+            .init(name: $0.toolName, isRunning: $0.isRunning, duration: $0.isRunning ? "" : $0.formattedDuration)
+        }
+        input.codex.isActive = true
+        input.codex.isWorking = true
+        input.codex.activeTool = state.activeTools.first.map(tool)
+        if !state.isThinking, let recent = state.recentTools.first, let end = recent.endTime, now.timeIntervalSince(end) < 5 {
+            input.codex.recentTool = tool(recent)
+        }
+        input.codex.isQuestionWaiting = state.pendingInputRequest != nil
+        input.codex.iconCount = 1
+        input.codex.turnStart = state.turnStartTime
+    }
+    if settings[.gemini], let state = gemini.current {
+        let tool: (GeminiToolExecution) -> ClosedWingInput.Tool = {
+            .init(name: $0.displayName, isRunning: $0.isRunning, duration: $0.isRunning ? "" : $0.formattedDuration)
+        }
+        input.gemini.isActive = true
+        input.gemini.isWorking = true
+        input.gemini.activeTool = state.activeTool.map(tool)
+        if !state.isThinking, let recent = state.recentTools.first, let end = recent.endTime, now.timeIntervalSince(end) < 5 {
+            input.gemini.recentTool = tool(recent)
+        }
+        input.gemini.iconCount = 1
+        input.gemini.turnStart = state.turnStartTime
+    }
+    if let at = doneFlashAt, now.timeIntervalSince(at) < 3 { input.done = doneFlashAgent }
     return input
+}
+
+/// A session's title and folder, from whichever agent's it is.
+func label(for id: String) -> SessionLabel {
+    codex.owns(id) ? codex.label(for: id) : gemini.owns(id) ? gemini.label(for: id) : claude.label(for: id)
 }
 
 /// `--demo` walks through wing states without an agent, to look at the motion.
@@ -123,25 +185,27 @@ func demoInput(_ t: Double, start: Date) -> ClosedWingInput {
 func demoRows(_ input: ClosedWingInput) -> [SessionRow] {
     let working = input.claude.isWorking
     return [
-        SessionRow(id: "orbit", name: "orbit-api", model: "Opus 5.5", app: "Terminal",
+        SessionRow(id: "orbit", agent: .claude, name: "orbit-api", model: "Opus 5.5", app: "Terminal",
                    activity: working ? input.claude.activeTool?.name ?? "Thinking" : "Add retry to the upload client",
                    working: working),
-        SessionRow(id: "atlas", name: "atlas-cli", model: "Sonnet 5.5", app: "Claude app",
+        SessionRow(id: "atlas", agent: .codex, name: "atlas-cli", model: "GPT-6.2 Astra", app: "Codex app",
                    activity: "Retry failed uploads with backoff", working: false),
-        SessionRow(id: "notch", name: "clangnotch-windows", model: "Opus 5.5", app: "VS Code",
+        SessionRow(id: "notch", agent: .claude, name: "clangnotch-windows", model: "Opus 5.5", app: "VS Code",
                    activity: "Pill draws the shared wing layout", working: false),
     ]
 }
 
 /// The demo's limits: a 5-hour window at an easy pace and a weekly one heading for its cap.
-func demoLimits(_ now: Date) -> ClaudeLimits {
+func demoLimits(_ now: Date) -> [AgentLimits] {
     func cell(_ period: String, percent: Double, left: TimeInterval, rate: Double) -> LimitCell {
         let forecast = UsagePaceRules.forecast(percent: percent, rate: rate, remaining: left)
         return LimitCell(period: period, percent: percent, resetsAt: now.addingTimeInterval(left), blocked: false,
                          forecast: forecast, projected: min(percent + rate * left, 100) / 100)
     }
-    return ClaudeLimits(five: cell(L("5시간", "5h"), percent: 42, left: 2 * 3_600 + 240, rate: 6.0 / 3_600),
-                        week: cell(L("주간", "Weekly"), percent: 71, left: 2 * 86_400 + 5 * 3_600, rate: 1.2 / 3_600))
+    return [AgentLimits(five: cell(L("5시간", "5h"), percent: 42, left: 2 * 3_600 + 240, rate: 6.0 / 3_600),
+                        week: cell(L("주간", "Weekly"), percent: 71, left: 2 * 86_400 + 5 * 3_600, rate: 1.2 / 3_600)),
+            AgentLimits(agent: .codex, five: cell(L("5시간", "5h"), percent: 18, left: 3 * 3_600, rate: 3.0 / 3_600),
+                        week: cell(L("주간", "Weekly"), percent: 36, left: 4 * 86_400, rate: 0.3 / 3_600))]
 }
 
 /// `--trace` writes each change of what the wings and the session rows show to
@@ -172,15 +236,16 @@ func record(_ rows: [SessionRow], now: Date) {
 }
 
 /// A finished session: the 완료 드롭다운, unless its window is in front or the notch is open.
-func finished(_ turn: CompletedTurn, now: Date) {
+func finished(_ turn: CompletedTurn, agent: ClosedWingAgent, now: Date) {
     guard !pill.isOpen else { return }
     let window = SessionWindow.find(session: turn.sessionId)
     if SessionWindow.isInFront(window) {
         doneFlashAt = now
+        doneFlashAgent = agent
         return
     }
     let title = window == nil ? L("확인", "OK") : goTitle(turn.sessionId)
-    let notice = DoneNotice(turn: turn, label: claude.label(for: turn.sessionId), window: window, buttonTitle: title, at: now)
+    let notice = DoneNotice(turn: turn, agent: agent, label: label(for: turn.sessionId), window: window, buttonTitle: title, at: now)
     if permissions.first != nil || questions.first != nil {
         pendingDone = notice
     } else {
@@ -202,8 +267,43 @@ func dropDone(_ notice: DoneNotice, now: Date) {
 
 if !demo {
     hookServer.start()
-    do { try ClaudeHooks.install() } catch {
-        trace?.write(Data("hook install failed: \(error)\n".utf8))
+    hooksFollowSettings()
+}
+
+/// Our hook entries are in the agents' settings only while their switches are on.
+func hooksFollowSettings() {
+    do { try settings[.claude] && settings[.claudeHooks] ? ClaudeHooks.install() : ClaudeHooks.remove() } catch {
+        trace?.write(Data("hook update failed: \(error)\n".utf8))
+    }
+    do { try settings[.gemini] ? gemini.installHooks() : gemini.removeHooks() } catch {
+        trace?.write(Data("gemini hook update failed: \(error)\n".utf8))
+    }
+}
+
+func accountStatus(_ agent: ClosedWingAgent) -> String {
+    let on: Bool, count: Int, found: Bool, what: String
+    let home = FileManager.default.homeDirectoryForCurrentUser
+    switch agent {
+    case .claude:
+        (on, count, what) = (settings[.claude], claude.rows.count, L("계정", "account"))
+        found = FileManager.default.fileExists(atPath: home.appendingPathComponent(".claude/.credentials.json").path)
+    case .codex:
+        (on, count, what) = (settings[.codex], codex.rows.count, L("계정", "account"))
+        found = FileManager.default.fileExists(atPath: home.appendingPathComponent(".codex/auth.json").path)
+    case .gemini:
+        (on, count, what) = (settings[.gemini], gemini.rows.count, "Antigravity CLI")
+        found = GeminiLimits.agy != nil
+    }
+    guard on else { return L("꺼짐", "Off") }
+    return L("세션 \(count)개", "\(count) sessions") + ", "
+        + (found ? L("\(what) 감지됨", "\(what) detected") : L("\(what) 감지 안 됨", "\(what) not detected"))
+}
+
+SettingsWindow.shared.status = accountStatus
+SettingsWindow.shared.changed = { setting in
+    switch setting {
+    case .claude, .claudeHooks, .gemini: if !demo { hooksFollowSettings() }
+    case .keepInFullScreen, .claudeUsage, .codex, .codexUsage, .geminiUsage, .allowFlagged, .allowUnread: break
     }
 }
 
@@ -224,7 +324,7 @@ func updateDropdown(now: Date) {
         peekFoldAt = nil
     } else if pill.peekDown, pill.holdsRequest {
         if let pending = pendingDone, now.timeIntervalSince(pending.at) < 60 {
-            dropDone(DoneNotice(turn: pending.turn, label: pending.label, window: pending.window,
+            dropDone(DoneNotice(turn: pending.turn, agent: pending.agent, label: pending.label, window: pending.window,
                                 buttonTitle: pending.buttonTitle, at: now), now: now)
         } else {
             pill.fold()
@@ -234,12 +334,14 @@ func updateDropdown(now: Date) {
 }
 
 let launched = Date()
+/// What the settings window's agent pages last showed, to redraw it when a count changes.
+var shownStatuses: [String] = []
 var lastPoll = Date.distantPast
 var lastFrame = Date()
 var message = MSG()
 while true {
     while PeekMessageW(&message, nil, 0, 0, UINT(PM_REMOVE)) {
-        if message.message == UINT(WM_QUIT) { exit(0) }
+        if message.message == UINT(WM_QUIT) { quit() }
         TranslateMessage(&message)
         DispatchMessageW(&message)
     }
@@ -318,38 +420,96 @@ while true {
         } else {
             var cursor = POINT()
             GetCursorPos(&cursor)
-            if pill.clickQuits(at: cursor) { exit(0) }
+            if pill.clickQuits(at: cursor) { quit() }
+            if let id = pill.sessionHit(at: cursor), let window = SessionWindow.find(session: id) {
+                pill.close()
+                SessionWindow.focus(window)
+            }
+        }
+    }
+    if trayClicked {
+        trayClicked = false
+        var lines = [L("세션 \(pill.sessions.count)개", "\(pill.sessions.count) sessions")]
+        for card in pill.limits {
+            let name = card.agent == .claude ? "Claude" : card.agent == .codex ? "Codex" : "Gemini"
+            lines.append(name + " " + [card.five, card.week].compactMap { $0 }.map { "\($0.period) \(Int($0.percent.rounded()))%" }
+                .joined(separator: ", "))
+        }
+        tray.menu(lines: lines.filter { !$0.isEmpty }, loginOn: LoginItem.isOn)
+    }
+    if let picked = trayPicked {
+        trayPicked = nil
+        switch picked {
+        case .settings: SettingsWindow.shared.show()
+        case .login: LoginItem.set(!LoginItem.isOn)
+        case .quit: quit()
         }
     }
     if now.timeIntervalSince(lastPoll) >= 0.5 {
         lastPoll = now
         pill.followDpi()
+        Motion.read()
+        pill.hidden = !settings[.keepInFullScreen] && FullScreen.covers(pill.hwnd)
+        if pill.hidden, pill.isOpen { pill.close() }
         if !demo {
-            claude.poll(now: now)
+            if settings[.claude] { claude.poll(now: now) }
+            if settings[.codex] { codex.poll(now: now) }
+            let geminiHooks = hookServer.takeGemini()
+            if settings[.gemini] {
+                for body in geminiHooks { gemini.receive(body, now: now) }
+                gemini.poll(now: now)
+                if settings[.geminiUsage] { geminiLimits.poll(now: now) }
+            }
             for held in hookServer.take() {
+                // One sent before its hook came out: the terminal asks.
+                guard settings[.claude], settings[.claudeHooks] else {
+                    HookServer.reply(held, nil)
+                    continue
+                }
                 if !questions.take(held, label: claude.label(for:), goTitle: goTitle, now: now) {
                     permissions.receive(held, now: now)
                 }
             }
-            claudeUsage.poll(now: now)
+            if settings[.claude], settings[.claudeUsage] { claudeUsage.poll(now: now) }
             questions.poll(now: now) { claude.asking(in: $0) }
             permissions.poll(now: now) { claude.toolLanded(in: $0.sessionId, tool: $0.toolName, since: $0.receivedAt) }
             updateDropdown(now: now)
-            if let done = claude.lastDone, done.turn.id != handledDone {
+            if settings[.claude], let done = claude.lastDone, done.turn.id != handledDone {
                 handledDone = done.turn.id
-                finished(done.turn, now: now)
+                finished(done.turn, agent: .claude, now: now)
+            }
+            if settings[.codex], let done = codex.lastDone, done.id != handledCodexDone {
+                handledCodexDone = done.id
+                finished(done, agent: .codex, now: now)
+            }
+            if settings[.gemini], let done = gemini.lastDone, done.id != handledGeminiDone {
+                handledGeminiDone = done.id
+                finished(done, agent: .gemini, now: now)
             }
         }
-        var input = demo ? demoInput(now.timeIntervalSince(launched), start: launched) : wingInput(claude, now: now)
+        var input = demo ? demoInput(now.timeIntervalSince(launched), start: launched) : wingInput(now: now)
         let wanted = ClosedWingLayout(input)
         input.shownLabel = labelPace.follow(wanted.sourceLabel, hasContent: wanted.hasAnyContent, now: now)
         let layout = ClosedWingLayout(input)
         record(layout, now: now)
         pill.show(layout, now: now)
         // The Mac glows for work really going on, and not while Done shows.
-        pill.glows = input.claude.isWorking && input.done == nil
-        pill.sessions = demo ? demoRows(input) : claude.rows
-        pill.limits = demo ? demoLimits(now) : claudeUsage.limits(now: now)
+        pill.glows = (input.claude.isWorking || input.codex.isWorking || input.gemini.isWorking) && input.done == nil
+        let glowing = [input.codex.isWorking ? ClosedWingAgent.codex : nil, input.claude.isWorking ? .claude : nil,
+                       input.gemini.isWorking ? .gemini : nil].compactMap { $0 }
+        if !glowing.isEmpty { pill.glowAgents = glowing }
+        let rows = (settings[.claude] ? claude.rows : []) + (settings[.codex] ? codex.rows : []) + (settings[.gemini] ? gemini.rows : [])
+        pill.sessions = demo ? demoRows(input) : rows.sorted { $0.at > $1.at }.map(\.row)
+        pill.limits = demo ? demoLimits(now) : [
+            settings[.claude] && settings[.claudeUsage] ? claudeUsage.limits(now: now) : nil,
+            settings[.codex] && settings[.codexUsage] ? codex.limits(now: now) : nil,
+            settings[.gemini] && settings[.geminiUsage] ? geminiLimits.limits(now: now) : nil,
+        ].compactMap { $0 }
+        let statuses = [ClosedWingAgent.claude, .codex, .gemini].map(accountStatus)
+        if statuses != shownStatuses {
+            shownStatuses = statuses
+            SettingsWindow.shared.refresh()
+        }
         record(pill.sessions, now: now)
     }
     let dt = min(now.timeIntervalSince(lastFrame), 1.0 / 20)

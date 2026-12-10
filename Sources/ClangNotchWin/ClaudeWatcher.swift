@@ -65,26 +65,26 @@ final class ClaudeWatcher {
         sessions[id]?.state.recentTools.contains { $0.toolName == tool && ($0.endTime ?? .distantPast) >= since } == true
     }
 
-    /// The open notch's 세션 줄, the one written last first.
-    var rows: [SessionRow] {
-        sessions.sorted { ($0.value.state.lastUpdateTime ?? .distantPast) > ($1.value.state.lastUpdateTime ?? .distantPast) }
-            .map { id, session in
-                let state = session.state
-                let folder = Self.folder(session)
-                let activity: String
-                if state.isAwaitingInput {
-                    activity = "Waiting"
-                } else if let tool = state.activeTools.first {
-                    activity = tool.displayName
-                } else if state.isActive {
-                    activity = "Thinking"
-                } else {
-                    let said = state.recentMessages.last { $0.role == .user }?.text
-                    activity = (state.title ?? said ?? "").split(separator: "\n").first.map(String.init) ?? ""
-                }
-                return SessionRow(id: id, name: folder, model: ModelName.short(state.model),
-                                  app: Self.appName(state.entrypoint), activity: activity, working: state.isActive)
+    /// The open notch's 세션 줄 for Claude, with when each was written last for the merge with Codex's.
+    var rows: [(row: SessionRow, at: Date)] {
+        sessions.map { id, session in
+            let state = session.state
+            let folder = Self.folder(session)
+            let activity: String
+            if state.isAwaitingInput {
+                activity = "Waiting"
+            } else if let tool = state.activeTools.first {
+                activity = tool.displayName
+            } else if state.isActive {
+                activity = "Thinking"
+            } else {
+                let said = state.recentMessages.last { $0.role == .user }?.text
+                activity = (state.title ?? said ?? "").split(separator: "\n").first.map(String.init) ?? ""
             }
+            return (SessionRow(id: id, agent: .claude, name: folder, model: ModelName.short(state.model),
+                               app: Self.appName(state.entrypoint), activity: activity, working: state.isActive),
+                    state.lastUpdateTime ?? .distantPast)
+        }
     }
 
     private static func appName(_ entrypoint: ClaudeEntrypoint) -> String? {

@@ -7,9 +7,15 @@ import Foundation
 /// once (`ClosedNotchToolTransitionWipe`), and a surface springing out sends a ripple of the
 /// outline out of it (`ClosedNotchJellyRipple`).
 extension Pill {
-    /// Claude's glow and bright colours.
-    static let glowTone = (229.5, 102.0, 25.5)
-    static let glowBright = (255.0, 140.25, 51.0)
+    /// An agent's glow and bright colours (the Mac's `claudeGlowColor`, `codexGlowColor` and
+    /// Gemini's first tone, its blue).
+    static func glowColors(_ agent: ClosedWingAgent) -> (glow: (Double, Double, Double), bright: (Double, Double, Double)) {
+        switch agent {
+        case .claude: return ((229.5, 102, 25.5), (255, 140.25, 51))
+        case .codex: return ((51, 127.5, 255), (127.5, 191.25, 255))
+        case .gemini: return ((48.45, 135.15, 255), (131.07, 183.09, 255))
+        }
+    }
     /// How far past the outline the halos reach, in DIPs.
     static let glowReach = 48.0
     /// The streak waits 0.36 s for the wings' resize, then crosses in 0.65 s.
@@ -85,9 +91,15 @@ extension Pill {
         let length = 2 * (Double.pi * r / 2 + max(0, Y - R - r) + Double.pi * R / 2 + max(0, H - R))
         let fade = glowAlpha * bodyAlpha
 
-        let clock = now.timeIntervalSinceReferenceDate
+        // Held at the middle of its sweep when Motion is still.
+        let clock = Motion.still ? 7.5 : now.timeIntervalSinceReferenceDate
         let tracing = isOpen
         let phase = clock.truncatingRemainder(dividingBy: tracing ? 5 : 3) / (tracing ? 5 : 3)
+        // Two agents at work: the first's colour, then the second's, each held over 30% of a sweep.
+        let tones = (glowAgents.isEmpty ? [.claude] : glowAgents).map(Self.glowColors)
+        let toward = tones.count > 1 ? min(1, max(0, (phase - 0.3) / 0.4)) : 0
+        let glowTone = Self.mix(tones[0].glow, tones[tones.count - 1].glow, toward)
+        let glowBright = Self.mix(tones[0].bright, tones[tones.count - 1].bright, toward)
         // Closed: the band's left end, from fully left of the body to fully right of it.
         let bandWidth = 0.45 * 2 * H, bandLeft = cx - H + (phase * 1.45 - 0.45) * 2 * H
         // Open: the lit stretch's centre, as a fraction of the outline.
@@ -135,7 +147,7 @@ extension Pill {
                         let line = min(1, width / (spread * 2.5066)) * exp(-dr * dr / (2 * spread * spread))
                         let w = ripple.alpha * line
                         if w > 0.002 {
-                            (a, red, green, blue) = (w, Self.glowBright.0 * w, Self.glowBright.1 * w, Self.glowBright.2 * w)
+                            (a, red, green, blue) = (w, glowBright.0 * w, glowBright.1 * w, glowBright.2 * w)
                         }
                     }
                     guard d < reach else {
@@ -164,11 +176,11 @@ extension Pill {
                     if lit > 0.001 {
                         let halo = lit * haloTable[index]
                         let stroke = lit * line
-                        let tone = Self.mix(Self.glowTone, Self.glowBright, brightness)
+                        let tone = Self.mix(glowTone, glowBright, brightness)
                         let g = stroke + halo * (1 - stroke)
-                        red = tone.0 * stroke + Self.glowTone.0 * halo * (1 - stroke) + red * (1 - g)
-                        green = tone.1 * stroke + Self.glowTone.1 * halo * (1 - stroke) + green * (1 - g)
-                        blue = tone.2 * stroke + Self.glowTone.2 * halo * (1 - stroke) + blue * (1 - g)
+                        red = tone.0 * stroke + glowTone.0 * halo * (1 - stroke) + red * (1 - g)
+                        green = tone.1 * stroke + glowTone.1 * halo * (1 - stroke) + green * (1 - g)
+                        blue = tone.2 * stroke + glowTone.2 * halo * (1 - stroke) + blue * (1 - g)
                         a = g + a * (1 - g)
                     }
                     if let wipeLeft {
@@ -177,9 +189,9 @@ extension Pill {
                         if mask > 0 {
                             let stroke = 0.95 * line * mask, halo = wipeHaloTable[index] * mask
                             let w = stroke + halo * (1 - stroke)
-                            red = Self.glowBright.0 * w + red * (1 - w)
-                            green = Self.glowBright.1 * w + green * (1 - w)
-                            blue = Self.glowBright.2 * w + blue * (1 - w)
+                            red = glowBright.0 * w + red * (1 - w)
+                            green = glowBright.1 * w + green * (1 - w)
+                            blue = glowBright.2 * w + blue * (1 - w)
                             a = w + a * (1 - w)
                         }
                     }

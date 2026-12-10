@@ -18,11 +18,11 @@ extension Pill {
         }
     }
 
-    func draw(_ limits: ClaudeLimits, left: Double, right: Double, top: Double) {
+    func draw(_ limits: AgentLimits, left: Double, right: Double, top: Double) {
         roundRect(left, top, right - left, 95, radius: 14, fill: (Pill.white, 0.06), stroke: (Pill.white, 0.1))
         let inner = left + 12, nameMid = top + 13 + 8
-        draw(AgentIcon.claude, x: inner + 7.5, y: nameMid, size: 15)
-        let name = "Claude"
+        draw(AgentIcon.of(limits.agent), x: inner + 7.5, y: nameMid, size: 15)
+        let name = limits.agent == .claude ? "Claude" : limits.agent == .codex ? "Codex" : "Gemini"
         let nameWidth = Double(WinText.width(name, .ui(.semibold), size: 13))
         text(name, .ui(.semibold), size: 13, x: inner + 21, clip: nameWidth + 2, y: nameMid, rgb: Pill.white, alpha: 1)
         if limits.stale { stalePill(x: inner + 21 + nameWidth + 8, y: nameMid) }

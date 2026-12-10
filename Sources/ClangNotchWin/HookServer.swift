@@ -5,12 +5,11 @@ import WinSDK
 /// read by the shared `HookRequestReader`. The socket sits in the user's own app data folder, so
 /// only this user can reach it. Requests are taken on background threads and handed to the main
 /// loop through `take()`; a held one (`/permission-hook`) is answered from there with `reply`.
+/// `/gemini-hook` posts are answered at once and their bodies handed over by `takeGemini()`.
 final class HookServer {
-    /// `%LOCALAPPDATA%\ClangNotch\hook.sock`.
-    static let path: String = {
-        let base = ProcessInfo.processInfo.environment["LOCALAPPDATA"] ?? NSTemporaryDirectory()
-        return base + "\\ClangNotch\\hook.sock"
-    }()
+    /// `%LOCALAPPDATA%\ClangNotch`, the app's own folder.
+    static let folder = (ProcessInfo.processInfo.environment["LOCALAPPDATA"] ?? NSTemporaryDirectory()) + "\\ClangNotch"
+    static let path = folder + "\\hook.sock"
 
     final class Held {
         let route: HookHTTP.Route
@@ -27,6 +26,7 @@ final class HookServer {
 
     private let lock = NSLock()
     private var inbox: [Held] = []
+    private var gemini: [Data] = []
     private var listener = INVALID_SOCKET
 
     /// Starts listening; false when the socket can't be made (another copy holds it, or Windows
@@ -57,6 +57,14 @@ final class HookServer {
         defer { lock.unlock() }
         let taken = inbox
         inbox.removeAll()
+        return taken
+    }
+
+    func takeGemini() -> [Data] {
+        lock.lock()
+        defer { lock.unlock() }
+        let taken = gemini
+        gemini.removeAll()
         return taken
     }
 
@@ -113,6 +121,11 @@ final class HookServer {
                     lock.unlock()
                 } else {
                     Self.respond(client, status: 200, body: nil)
+                    if route == .geminiHook {
+                        lock.lock()
+                        gemini.append(body)
+                        lock.unlock()
+                    }
                 }
                 return
             }

@@ -4,6 +4,7 @@ import WinSDK
 /// One 세션 줄 of the open notch.
 struct SessionRow: Equatable {
     let id: String
+    let agent: ClosedWingAgent
     let name: String
     /// Named short ("Opus 5.5").
     let model: String?
@@ -32,17 +33,24 @@ extension Pill {
     private static let rowHeight = 54.0
     private static let limitsHeight = 95.0
 
-    /// Where the sessions' section starts: under the 한도 card when there is one.
-    private static func sessionsTop(limits: Bool) -> Double {
-        limits ? headerBottom + cardOffset + limitsHeight + sectionGap : headerBottom
+    private static let cardGap = 8.0
+
+    /// The 한도 section's cards, `count` of them, from its card top.
+    private static func limitsSpan(_ count: Int) -> Double {
+        Double(count) * limitsHeight + Double(max(0, count - 1)) * cardGap
     }
 
-    static func openHeight(rows: Int, limits: Bool) -> Double {
-        guard rows > 0 else { return limits ? headerBottom + cardOffset + limitsHeight + pad : headerBottom }
+    /// Where the sessions' section starts: under the 한도 cards when there are any.
+    private static func sessionsTop(limits: Int) -> Double {
+        limits > 0 ? headerBottom + cardOffset + limitsSpan(limits) + sectionGap : headerBottom
+    }
+
+    static func openHeight(rows: Int, limits: Int) -> Double {
+        guard rows > 0 else { return limits > 0 ? headerBottom + cardOffset + limitsSpan(limits) + pad : headerBottom }
         return sessionsTop(limits: limits) + cardOffset + Double(min(rows, maxRows)) * rowHeight + pad
     }
 
-    var openHeight: Double { Self.openHeight(rows: sessions.count, limits: limits != nil) }
+    var openHeight: Double { Self.openHeight(rows: sessions.count, limits: limits.count) }
 
     private var openLeft: Double { Double(windowWidth) / 2 / scale - Self.openWidth / 2 }
 
@@ -56,6 +64,21 @@ extension Pill {
         let x = Double(Int(point.x) - windowLeft) / scale, y = Double(point.y) / scale
         let box = quitBox
         return x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h
+    }
+
+    /// The 세션 줄 at a screen point in the open notch, for a click to bring its window forward.
+    func sessionHit(at point: POINT) -> String? {
+        let x = Double(Int(point.x) - windowLeft) / scale, y = Double(point.y) / scale
+        guard let index = rowIndex(x: x, y: y) else { return nil }
+        return sessions[index].id
+    }
+
+    private func rowIndex(x: Double, y: Double) -> Int? {
+        let left = openLeft + Self.pad, right = openLeft + Self.openWidth - Self.pad
+        let cardTop = Self.sessionsTop(limits: limits.count) + Self.cardOffset
+        guard x >= left, x <= right, y >= cardTop else { return nil }
+        let index = Int((y - cardTop) / Self.rowHeight)
+        return index < min(sessions.count, Self.maxRows) ? index : nil
     }
 
     private static let clay = (217.0, 119.0, 87.0)
@@ -73,30 +96,41 @@ extension Pill {
         roundRect(left, Self.headerMid - 13, chipWidth, 26, radius: 13, fill: (Pill.white, 0.05), stroke: (Pill.white, 0.22))
         dot(x: left + 12 + 3.5, y: Self.headerMid, radius: 3.5, rgb: working ? Self.clay : Pill.white, alpha: working ? 1 : 0.45)
         text(state, .ui(.semibold), size: 12, x: left + 12 + 7 + 6, clip: stateWidth + 2, y: Self.headerMid, rgb: Pill.white, alpha: 0.9)
-        if !sessions.isEmpty {
-            let iconX = left + chipWidth + 18
-            draw(AgentIcon.claude, x: iconX, y: Self.headerMid, size: 14)
-            let count = "\(sessions.count)"
-            text(count, .ui(.semibold), size: 13, x: iconX + 11, clip: 30, y: Self.headerMid, rgb: Pill.white, alpha: 0.9)
+        var iconX = left + chipWidth + 18
+        for agent in [ClosedWingAgent.claude, .codex, .gemini] {
+            let count = sessions.filter { $0.agent == agent }.count
+            guard count > 0 else { continue }
+            draw(AgentIcon.of(agent), x: iconX, y: Self.headerMid, size: 14)
+            let number = "\(count)"
+            let width = Double(WinText.width(number, .ui(.semibold), size: 13))
+            text(number, .ui(.semibold), size: 13, x: iconX + 11, clip: width + 2, y: Self.headerMid, rgb: Pill.white, alpha: 0.9)
+            iconX += 11 + width + 18
         }
         let quit = quitBox
         roundRect(quit.x, quit.y, quit.w, quit.h, radius: 13, fill: (Pill.white, 0.05), stroke: (Pill.white, 0.22))
         powerGlyph(x: quit.x + quit.w / 2, y: Self.headerMid)
 
-        if let limits {
+        if !limits.isEmpty {
             text(L("한도", "Limits"), .ui(.semibold), size: 12, x: left + 6, clip: 200, y: Self.headerBottom + Self.titleMid,
                  rgb: Pill.white, alpha: 0.55)
-            draw(limits, left: left, right: right, top: Self.headerBottom + Self.cardOffset)
+            for (index, card) in limits.enumerated() {
+                draw(card, left: left, right: right, top: Self.headerBottom + Self.cardOffset + Double(index) * (Self.limitsHeight + Self.cardGap))
+            }
         }
 
         guard !sessions.isEmpty else { opacity = 1; return }
 
         // 세션: one card, a row per session.
-        let sectionTop = Self.sessionsTop(limits: limits != nil), cardTop = sectionTop + Self.cardOffset
+        let sectionTop = Self.sessionsTop(limits: limits.count), cardTop = sectionTop + Self.cardOffset
         text(L("세션", "Sessions"), .ui(.semibold), size: 12, x: left + 6, clip: 200, y: sectionTop + Self.titleMid, rgb: Pill.white, alpha: 0.55)
         let rows = Array(sessions.prefix(Self.maxRows))
         let cardHeight = Double(rows.count) * Self.rowHeight
         roundRect(left, cardTop, right - left, cardHeight, radius: 14, fill: (Pill.white, 0.06), stroke: (Pill.white, 0.1))
+        let under = rowIndex(x: Double(Int(cursor.x) - windowLeft) / scale, y: Double(cursor.y) / scale)
+        if let under {
+            roundRect(left + 4, cardTop + Double(under) * Self.rowHeight + 4, right - left - 8, Self.rowHeight - 8, radius: 10,
+                      fill: (Pill.white, 0.06), stroke: nil)
+        }
         for (index, row) in rows.enumerated() {
             let top = cardTop + Double(index) * Self.rowHeight
             if index > 0 { roundRect(left + 14, top, right - left - 28, 1 / scale, radius: 0, fill: (Pill.white, 0.08), stroke: nil) }
@@ -106,19 +140,20 @@ extension Pill {
     }
 
     private func draw(_ row: SessionRow, left: Double, right: Double, top: Double) {
-        draw(AgentIcon.claude, x: left + 22, y: top + Self.rowHeight / 2, size: 16)
+        draw(AgentIcon.of(row.agent), x: left + 22, y: top + Self.rowHeight / 2, size: 16)
+        let ink = row.agent == .claude ? Self.clay : Pill.tone(row.agent)
         let textLeft = left + 44, nameMid = top + 18
         let nameWidth = min(Double(WinText.width(row.name, .ui(.semibold), size: 13)), (right - textLeft) * 0.5)
         text(row.name, .ui(.semibold), size: 13, x: textLeft, clip: nameWidth + 1, y: nameMid, rgb: Pill.white, alpha: 0.95)
         var x = textLeft + nameWidth + 8
         if let model = row.model {
-            x += chip(model, x: x, y: nameMid, rgb: Self.clay, filled: true) + 6
+            x += chip(model, x: x, y: nameMid, rgb: ink, filled: true) + 6
         }
         if let app = row.app {
             _ = chip(app, x: x, y: nameMid, rgb: Pill.white, filled: false)
         }
         text(row.activity, .ui(nil), size: 12, x: textLeft, clip: right - 14 - textLeft, y: top + 38,
-             rgb: row.working ? Self.clay : Pill.white, alpha: row.working ? 0.95 : 0.55)
+             rgb: row.working ? ink : Pill.white, alpha: row.working ? 0.95 : 0.55)
     }
 
     /// A small capsule with a word in it; returns its width.

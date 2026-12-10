@@ -26,8 +26,8 @@ extension Pill {
         var height = 0.0
     }
 
-    private func blocked(_ notice: PermissionNotice) -> Bool { !notice.risks.isEmpty }
-    private func canAllow(_ notice: PermissionNotice) -> Bool { !blocked(notice) && notice.text.isWhole }
+    private func blocked(_ notice: PermissionNotice) -> Bool { !notice.risks.isEmpty && !settings[.allowFlagged] }
+    private func canAllow(_ notice: PermissionNotice) -> Bool { !blocked(notice) && (notice.text.isWhole || settings[.allowUnread]) }
 
     private func lockReason(_ notice: PermissionNotice) -> String {
         if blocked(notice) || !notice.text.isWhole { return L("터미널에서 확인", "Check in terminal") }

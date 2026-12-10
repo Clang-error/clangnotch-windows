@@ -4,6 +4,7 @@ import WinSDK
 /// A finished session's 완료 드롭다운, the Mac's `DoneDropdownView`.
 struct DoneNotice {
     let turn: CompletedTurn
+    let agent: ClosedWingAgent
     let label: SessionLabel
     /// The session's window, where the button goes; nil when none was found, and the button
     /// only folds the dropdown.
@@ -76,7 +77,7 @@ extension Pill {
 
         // The first row, either side of the notch: the agent and 완료, then the time and close.
         popIn(age: age, alpha: alpha, box: (peekLeft - 4, 0, width + 8, 32)) {
-            draw(AgentIcon.claude, x: peekLeft + 6.5, y: 16, size: 13)
+            draw(AgentIcon.of(notice.agent), x: peekLeft + 6.5, y: 16, size: 13)
             text(L("완료", "Done"), .ui(.semibold), size: 12, x: peekLeft + 19, clip: 100, y: 16, rgb: Self.accent, alpha: 1)
             let close = closeBox
             roundRect(close.x, close.y, close.w, close.h, radius: 11, fill: (Pill.white, 0.08), stroke: nil)
@@ -147,7 +148,7 @@ extension Pill {
     /// `NewHighlight`'s swell, `t` seconds after it starts: a spring up (0.25 s, damping 0.55),
     /// and from 0.45 s an ease out back to nothing over 0.3 s.
     static func highlight(_ t: Double) -> Double {
-        guard t > 0 else { return 0 }
+        guard t > 0, !Motion.still else { return 0 }
         let up = spring(min(t, 0.45), response: 0.25, damping: 0.55)
         guard t > 0.45 else { return up }
         let u = min(1, (t - 0.45) / 0.3)
@@ -168,6 +169,7 @@ extension Pill {
     /// The Mac's `DoneCheckmarkView` at 34 pt: the ring draws round in 0.5 s, the tick follows at
     /// 0.45 s over 0.28 s, then the whole check swells to 1.18 and settles.
     private func check(x: Double, y: Double, age: Double) {
+        let age = Motion.still ? 2 : age
         let unit = Self.checkSize / 14
         let ring = Self.easeInOut(min(1, age / 0.5))
         let tick = Self.easeOut(min(1, max(0, (age - 0.45) / 0.28)))

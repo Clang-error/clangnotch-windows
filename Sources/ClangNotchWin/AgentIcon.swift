@@ -7,6 +7,14 @@ final class AgentIcon {
     private let rgba: [UInt8]
     private var scaled: [Int: [UInt8]] = [:]
 
+    static func of(_ agent: ClosedWingAgent) -> AgentIcon {
+        switch agent {
+        case .claude: return claude
+        case .codex: return codex
+        case .gemini: return gemini
+        }
+    }
+
     init(size: Int, rgba: String) {
         self.size = size
         self.rgba = Array(Data(base64Encoded: rgba) ?? Data())

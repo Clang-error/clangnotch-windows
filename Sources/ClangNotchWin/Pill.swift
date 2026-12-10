@@ -95,8 +95,8 @@ final class Pill {
     private var opennessVelocity = 0.0
     /// What the open notch lists, set by the caller.
     var sessions: [SessionRow] = []
-    /// The 한도 card's Claude row, set by the caller; nil until the limits are read.
-    var limits: ClaudeLimits?
+    /// The 한도 section's cards, one per agent whose limits are known, set by the caller.
+    var limits: [AgentLimits] = []
     /// The cursor, in screen pixels, set by the caller.
     var cursor = POINT()
 
@@ -141,6 +141,8 @@ final class Pill {
     var glows = false
     /// The glow fading in and out.
     var glowAlpha = 0.0
+    /// Whose colours the glow takes, Codex first as the Mac lays them; set by the caller.
+    var glowAgents: [ClosedWingAgent] = [.claude]
     /// Seconds since a new tool's name sent a streak along the outline.
     var toolWipe: Double?
     /// The halos' strength by distance from the outline, in quarter pixels, for `haloScale`.
@@ -159,6 +161,14 @@ final class Pill {
     private(set) var revealAge: Double?
     /// Seconds since it started shrinking away.
     private var dismissAge: Double?
+
+    /// Out of sight while a full-screen app is in front.
+    var hidden = false {
+        didSet {
+            guard hidden != oldValue, let hwnd else { return }
+            ShowWindow(hwnd, hidden ? SW_HIDE : SW_SHOWNOACTIVATE)
+        }
+    }
 
     func open() { isOpen = true; peekDown = false; peek = nil }
     func close() { isOpen = false }
@@ -181,7 +191,7 @@ final class Pill {
         WinText.rescale(Double(now) / 96)
         windowWidth = Int((720 * scale).rounded())
         // Room for the open notch or a dropdown and its spring's overshoot.
-        height = Int(((max(Self.openHeight(rows: Self.maxRows, limits: true), Self.peekMaxHeight) * 1.08 + Self.glowReach) * scale).rounded())
+        height = Int(((max(Self.openHeight(rows: Self.maxRows, limits: 3), Self.peekMaxHeight) * 1.08 + Self.glowReach) * scale).rounded())
         guard let (made, bits) = Pill.dib(dc: screenDC, width: windowWidth, height: height) else { return true }
         SelectObject(memDC, made)
         if let bitmap { DeleteObject(bitmap) }
@@ -304,7 +314,8 @@ final class Pill {
             || oldLabel != nil || wipe != nil || breathes
             || (bodyWanted ? bodyAlpha < 1 || abs(outset) > 0.01 || abs(outsetVelocity) > 0.01 : bodyAlpha > 0)
             || abs(openness - (isExpanded ? 1 : 0)) > 0.001 || abs(opennessVelocity) > 0.001 || peekDown
-            || glows || glowAlpha > 0 || toolWipe != nil || revealAge != nil || dismissAge != nil
+            || glowAlpha != (glows ? 1 : 0) || !Motion.still && glowAlpha > 0
+            || toolWipe != nil || revealAge != nil || dismissAge != nil
     }
 
     /// The body's box on screen, in pixels: where the cursor counts as over the notch. While
@@ -384,7 +395,7 @@ final class Pill {
         if let progress = wipe { wipe = progress + dt / 0.39 >= 1 ? nil : progress + dt / 0.39 }
         glowAlpha = glows ? min(1, glowAlpha + dt / 0.3) : max(0, glowAlpha - dt / 0.3)
         if let t = toolWipe { toolWipe = t + dt >= Self.wipeEnd ? nil : t + dt }
-        let (response, damping) = isExpanded ? (0.5, 0.72) : (0.3, 1.0)
+        let (response, damping) = isExpanded ? Motion.still ? (0.38, 0.8) : (0.5, 0.72) : (0.3, 1.0)
         let stiffness = pow(2 * Double.pi / response, 2), friction = 2 * damping * stiffness.squareRoot()
         var left = dt
         while left > 0 {
@@ -564,7 +575,7 @@ final class Pill {
     static let white = (255.0, 255.0, 255.0)
     private static let doneBlue = (64.0, 140.0, 255.0)
 
-    private static func tone(_ agent: ClosedWingAgent) -> (Double, Double, Double) {
+    static func tone(_ agent: ClosedWingAgent) -> (Double, Double, Double) {
         switch agent {
         case .claude: return (230, 102, 26)
         case .codex: return (51, 128, 255)
@@ -576,12 +587,8 @@ final class Pill {
         let mid = Self.pillHeight / 2
         switch part {
         case .icons(let agent, _, _), .mark(let agent, _):
-            // The Mac's 12 pt logo; the agents Windows doesn't read yet keep a dot in their colour.
-            if agent == .claude {
-                draw(AgentIcon.claude, x: x + 6, y: mid, size: 12)
-            } else {
-                dot(x: x + 6, y: mid, radius: 4.5, rgb: Self.tone(agent), alpha: 1)
-            }
+            // The Mac's 12 pt logo.
+            draw(AgentIcon.of(agent), x: x + 6, y: mid, size: 12)
         case .dot(let active):
             dot(x: x + width / 2, y: mid, radius: 3, rgb: Self.white, alpha: active ? 0.9 : 0.4)
         case .label(let label, let strong, let tone, _):
@@ -768,9 +775,13 @@ final class Pill {
 
     /// The Mac's `PopIn`: a part springs in `delay` after its dropdown came (response 0.3 s,
     /// damping 0.6), from 85% of its size about its top's middle, or (`rise`) from 6 pt lower,
-    /// fading in as it goes.
+    /// fading in as it goes; with Motion still, a 0.12 s fade.
     static func pop(_ style: PopStyle = .scale, age: Double, delay: Double = 0, alpha: Double,
                     box: (x: Double, y: Double, w: Double, h: Double)) -> Pop? {
+        if Motion.still {
+            let u = min(1, max(0, age) / 0.12)
+            return Pop(alpha: alpha * (1 - (1 - u) * (1 - u)))
+        }
         let t = age - delay
         guard t > 0 else { return nil }
         guard t < 1 else { return Pop(alpha: alpha) }

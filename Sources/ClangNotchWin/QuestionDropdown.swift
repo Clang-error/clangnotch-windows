@@ -61,7 +61,7 @@ extension Pill {
     /// Sized once for the tallest question, and no taller than the open notch at its most.
     func questionHeight(_ notice: QuestionNotice) -> Double {
         let tallest = zip(notice.questions, layouts(notice)).map { blockHeight($0, $1) }.max() ?? 0
-        return min(questionTop(notice) + tallest + 10 + Self.footerHeight + 12, Self.openHeight(rows: Self.maxRows, limits: false))
+        return min(questionTop(notice) + tallest + 10 + Self.footerHeight + 12, Self.openHeight(rows: Self.maxRows, limits: 0))
     }
 
     private func footerTop(_ notice: QuestionNotice) -> Double { questionHeight(notice) - 12 - Self.footerHeight }

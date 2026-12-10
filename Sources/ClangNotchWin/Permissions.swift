@@ -77,9 +77,57 @@ enum ClaudeHooks {
     static let marker = "X-ClangNotch: PermissionRequest"
     static let event = "PermissionRequest"
 
+    private static var file: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude").appendingPathComponent("settings.json")
+    }
+
+    private static var handler: [String: Any] {
+        [
+            "type": "command",
+            "command": "curl.exe",
+            "args": ["-s", "--unix-socket", HookServer.path, "--connect-timeout", "0.2", "--max-time", "600",
+                     "-X", "POST", "http://localhost/permission-hook", "-H", "Content-Type: application/json",
+                     "-H", marker, "--data-binary", "@-"],
+            "timeout": 605,
+        ]
+    }
+
+    private static func isOurs(_ handler: [String: Any]) -> Bool {
+        (handler["args"] as? [String])?.contains(marker) == true
+    }
+
     static func install() throws {
-        let file = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".claude").appendingPathComponent("settings.json")
+        try update { groups in
+            var found = false
+            for index in groups.indices {
+                var handlers = groups[index]["hooks"] as? [[String: Any]] ?? []
+                for at in handlers.indices where isOurs(handlers[at]) {
+                    found = true
+                    handlers[at] = handler
+                }
+                groups[index]["hooks"] = handlers
+            }
+            if !found { groups.append(["hooks": [handler]]) }
+        }
+    }
+
+    /// Ours goes, with a group it leaves empty; the user's hooks stay.
+    static func remove() throws {
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        try update { groups in
+            groups = groups.compactMap { group in
+                let handlers = group["hooks"] as? [[String: Any]] ?? []
+                let kept = handlers.filter { !isOurs($0) }
+                guard kept.count != handlers.count else { return group }
+                guard !kept.isEmpty else { return nil }
+                var group = group
+                group["hooks"] = kept
+                return group
+            }
+        }
+    }
+
+    private static func update(_ change: (inout [[String: Any]]) -> Void) throws {
         let existing = FileManager.default.fileExists(atPath: file.path) ? try Data(contentsOf: file) : nil
         var settings: [String: Any] = [:]
         if let existing {
@@ -88,36 +136,13 @@ enum ClaudeHooks {
             }
             settings = parsed
         }
-        let handler: [String: Any] = [
-            "type": "command",
-            "command": "curl.exe",
-            "args": ["-s", "--unix-socket", HookServer.path, "--connect-timeout", "0.2", "--max-time", "600",
-                     "-X", "POST", "http://localhost/permission-hook", "-H", "Content-Type: application/json",
-                     "-H", marker, "--data-binary", "@-"],
-            "timeout": 605,
-        ]
         var hooks = settings["hooks"] as? [String: Any] ?? [:]
-        var groups = hooks[event] as? [[String: Any]] ?? []
-        var found = false
-        var changed = false
-        for index in groups.indices {
-            var handlers = groups[index]["hooks"] as? [[String: Any]] ?? []
-            for at in handlers.indices where (handlers[at]["args"] as? [String])?.contains(marker) == true {
-                found = true
-                if !NSDictionary(dictionary: handlers[at]).isEqual(to: handler) {
-                    handlers[at] = handler
-                    groups[index]["hooks"] = handlers
-                    changed = true
-                }
-            }
-        }
-        if !found {
-            groups.append(["hooks": [handler]])
-            changed = true
-        }
-        guard changed else { return }
-        hooks[event] = groups
-        settings["hooks"] = hooks
+        let before = hooks[event] as? [[String: Any]] ?? []
+        var groups = before
+        change(&groups)
+        guard !NSArray(array: groups).isEqual(to: before) else { return }
+        if groups.isEmpty { hooks[event] = nil } else { hooks[event] = groups }
+        if hooks.isEmpty { settings["hooks"] = nil } else { settings["hooks"] = hooks }
         let data = try JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         let backup = file.appendingPathExtension("clangnotch-permission-bak")

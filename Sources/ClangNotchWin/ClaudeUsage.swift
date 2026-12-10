@@ -14,8 +14,9 @@ struct LimitCell {
     let projected: Double?
 }
 
-/// The Claude row of the 한도 card; `stale` dims it under 갱신 실패.
-struct ClaudeLimits {
+/// One agent's card in the 한도 section; `stale` dims it under 갱신 실패.
+struct AgentLimits {
+    var agent: ClosedWingAgent = .claude
     var five: LimitCell?
     var week: LimitCell?
     var stale = false
@@ -34,7 +35,7 @@ final class ClaudeUsage {
     private static let rateLimitBackoff: TimeInterval = 1800
     private static let rateLimitBackoffCap: TimeInterval = 7200
 
-    private static let folder: URL = {
+    static let folder: URL = {
         let base = ProcessInfo.processInfo.environment["LOCALAPPDATA"] ?? NSTemporaryDirectory()
         return URL(fileURLWithPath: base).appendingPathComponent("ClangNotch")
     }()
@@ -83,7 +84,7 @@ final class ClaudeUsage {
     }
 
     /// The card's row; nil until a first answer.
-    func limits(now: Date) -> ClaudeLimits? {
+    func limits(now: Date) -> AgentLimits? {
         guard let data else { return nil }
         let reached = data.accountLimitReached
         func cell(_ limit: ClaudeUsageData.LimitData?, minutes: Int, first: Bool) -> LimitCell? {
@@ -96,7 +97,7 @@ final class ClaudeUsage {
                              resetsAt: limit.resetsAt, blocked: blocked, forecast: paced?.forecast, projected: paced?.projected)
         }
         let before = pace.series
-        let row = ClaudeLimits(five: cell(data.fiveHour, minutes: 300, first: true),
+        let row = AgentLimits(five: cell(data.fiveHour, minutes: 300, first: true),
                                week: cell(data.sevenDay, minutes: 10_080, first: data.fiveHour == nil), stale: failed)
         if pace.series != before, let encoded = try? JSONEncoder().encode(pace.series) {
             try? encoded.write(to: Self.paceFile, options: .atomic)
