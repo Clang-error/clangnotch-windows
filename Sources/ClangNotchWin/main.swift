@@ -23,12 +23,23 @@ pill.create { hwnd, message, wParam, lParam in
 var takesClicks = false
 /// When the cursor left the open notch: it closes a moment later, as the Mac's does on leaving.
 var leftOpenAt: Date?
+/// When the 완료 드롭다운 folds: 5 s after it came down (and the 0.5 s it takes to), held while read.
+var peekFoldAt: Date?
+/// A finish whose session is in front shows Done in the wings for 3 s instead of the dropdown.
+var doneFlashAt: Date?
+var handledDone: Foundation.UUID?
 func track(now: Date) {
     var cursor = POINT()
     GetCursorPos(&cursor)
+    pill.cursor = cursor
     var box = pill.hitBox
     let over = PtInRect(&box, cursor)
     pill.hovered = over
+    // Reading the dropdown holds it; leaving it folds it 1.5 s later.
+    if pill.peekDown {
+        if over { peekFoldAt = nil } else if peekFoldAt == nil { peekFoldAt = now.addingTimeInterval(1.5) }
+        if let at = peekFoldAt, now >= at { pill.fold(); peekFoldAt = nil }
+    }
     if pill.isOpen, !over {
         if let left = leftOpenAt {
             if now.timeIntervalSince(left) > 0.15 { pill.close(); leftOpenAt = nil }
@@ -81,7 +92,7 @@ func wingInput(_ watcher: ClaudeWatcher, now: Date) -> ClosedWingInput {
         input.claude.iconCount = 1
         input.claude.turnStart = state.turnStartTime
     }
-    if let done = watcher.lastDone, now.timeIntervalSince(done.at) < 3 { input.done = .claude }
+    if let at = doneFlashAt, now.timeIntervalSince(at) < 3 { input.done = .claude }
     return input
 }
 
@@ -143,6 +154,23 @@ func record(_ rows: [SessionRow], now: Date) {
     }
 }
 
+/// A finished session: the 완료 드롭다운, unless its window is in front or the notch is open.
+func finished(_ turn: CompletedTurn, now: Date) {
+    guard !pill.isOpen else { return }
+    let window = SessionWindow.find(session: turn.sessionId)
+    if SessionWindow.isInFront(window) {
+        doneFlashAt = now
+        return
+    }
+    let entrypoint = claude.entrypoint(for: turn.sessionId)
+    let inApp = entrypoint == .desktop || entrypoint == .vscode
+    let title = window == nil ? L("확인", "OK") : inApp ? L("GUI 열기", "Open app") : L("터미널 열기", "Open terminal")
+    let notice = DoneNotice(turn: turn, label: claude.label(for: turn.sessionId), window: window, buttonTitle: title, at: now)
+    pill.drop(notice)
+    peekFoldAt = now.addingTimeInterval(5.5)
+    trace?.write(Data("\(ISO8601DateFormatter().string(from: now)) peek \(notice.label.title ?? "-") | \(notice.label.folder) | \(turn.headline ?? "-") | window \(window != nil) | \(title)\n".utf8))
+}
+
 let launched = Date()
 var lastPoll = Date.distantPast
 var lastFrame = Date()
@@ -157,7 +185,21 @@ while true {
     track(now: now)
     if clicked {
         clicked = false
-        if !pill.isOpen {
+        if pill.peekDown {
+            var cursor = POINT()
+            GetCursorPos(&cursor)
+            switch pill.peekHit(at: cursor) {
+            case .close:
+                pill.fold()
+            case .button:
+                // Fold first, as the Mac does, then the session's window comes forward.
+                let window = pill.peek?.window
+                pill.fold()
+                if let window { SessionWindow.focus(window) }
+            case nil:
+                break
+            }
+        } else if !pill.isOpen {
             pill.open()
         } else {
             var cursor = POINT()
@@ -168,7 +210,13 @@ while true {
     if now.timeIntervalSince(lastPoll) >= 0.5 {
         lastPoll = now
         pill.followDpi()
-        if !demo { claude.poll(now: now) }
+        if !demo {
+            claude.poll(now: now)
+            if let done = claude.lastDone, done.turn.id != handledDone {
+                handledDone = done.turn.id
+                finished(done.turn, now: now)
+            }
+        }
         var input = demo ? demoInput(now.timeIntervalSince(launched), start: launched) : wingInput(claude, now: now)
         let wanted = ClosedWingLayout(input)
         input.shownLabel = labelPace.follow(wanted.sourceLabel, hasContent: wanted.hasAnyContent, now: now)

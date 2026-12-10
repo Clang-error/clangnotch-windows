@@ -114,7 +114,7 @@ extension Pill {
     // MARK: Shapes
 
     /// Every pixel of a box (DIPs) inside the body, with its centre in pixels.
-    private func paint(_ x: Double, _ y: Double, _ w: Double, _ h: Double, rgb: (Double, Double, Double),
+    func paint(_ x: Double, _ y: Double, _ w: Double, _ h: Double, rgb: (Double, Double, Double),
                        coverage: (Double, Double) -> Double) {
         let (bodyLeft, bodyRight) = bodyEdges()
         let x0 = max(bodyLeft, Int((x * scale).rounded(.down)) - 1), x1 = min(bodyRight, Int(((x + w) * scale).rounded(.up)) + 1)
@@ -129,7 +129,7 @@ extension Pill {
     }
 
     /// A rounded box, filled and/or outlined with a one-pixel line.
-    private func roundRect(_ x: Double, _ y: Double, _ w: Double, _ h: Double, radius: Double,
+    func roundRect(_ x: Double, _ y: Double, _ w: Double, _ h: Double, radius: Double,
                            fill: ((Double, Double, Double), Double)?, stroke: ((Double, Double, Double), Double)?) {
         let s = scale, r = min(radius, w / 2, h / 2) * s
         let cx = (x + w / 2) * s, cy = (y + h / 2) * s, hw = w * s / 2, hh = h * s / 2

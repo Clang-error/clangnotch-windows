@@ -41,13 +41,26 @@ final class ClaudeWatcher {
             .max { ($0.lastUpdateTime ?? .distantPast) < ($1.lastUpdateTime ?? .distantPast) }
     }
 
+    /// The folder a session runs in, which names it.
+    private static func folder(_ session: Watched) -> String {
+        session.state.cwd.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init)
+            ?? session.file.deletingLastPathComponent().lastPathComponent
+    }
+
+    /// A session's title and folder, as the Mac's dropdowns name it.
+    func label(for id: String) -> SessionLabel {
+        guard let session = sessions[id] else { return SessionLabel(title: nil, folder: "") }
+        return SessionLabel(title: session.state.title, folder: Self.folder(session))
+    }
+
+    func entrypoint(for id: String) -> ClaudeEntrypoint? { sessions[id]?.state.entrypoint }
+
     /// The open notch's 세션 줄, the one written last first.
     var rows: [SessionRow] {
         sessions.sorted { ($0.value.state.lastUpdateTime ?? .distantPast) > ($1.value.state.lastUpdateTime ?? .distantPast) }
             .map { id, session in
                 let state = session.state
-                let folder = state.cwd.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init)
-                    ?? session.file.deletingLastPathComponent().lastPathComponent
+                let folder = Self.folder(session)
                 let activity: String
                 if state.isAwaitingInput {
                     activity = "Waiting"

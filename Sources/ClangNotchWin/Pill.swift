@@ -82,8 +82,8 @@ final class Pill {
     private var outset = -8.0
     private var outsetVelocity = 0.0
     private var breathFrom: Date?
-    private var bodyWanted: Bool { layout != nil || hovered || isOpen || openness > 0.001 }
-    private var breathes: Bool { layout == nil && hovered && !isOpen && openness < 0.001 }
+    private var bodyWanted: Bool { layout != nil || hovered || isExpanded || openness > 0.001 }
+    private var breathes: Bool { layout == nil && hovered && !isExpanded && openness < 0.001 }
 
     // Opening: the body springs from the closed notch to the open one (the Mac's `notchOpenSpring`,
     // 0.5 s, damping 0.72) and back (0.3 s, no bounce); the wings go in the first part of it and
@@ -93,6 +93,18 @@ final class Pill {
     private var opennessVelocity = 0.0
     /// What the open notch lists, set by the caller.
     var sessions: [SessionRow] = []
+    /// The cursor, in screen pixels, set by the caller.
+    var cursor = POINT()
+
+    /// The 완료 드롭다운 down or folding (`DoneDropdown.swift`); it opens the body as the open
+    /// notch does, to its own size.
+    private(set) var peek: DoneNotice?
+    private(set) var peekDown = false
+    /// The dropdown's headline in lines, kept per notice and scale: the body's size asks for it
+    /// with every pixel run.
+    var peekLines: (id: Foundation.UUID, scale: Double, lines: [String])?
+    /// Open, or a dropdown down: what the body springs toward.
+    var isExpanded: Bool { isOpen || peekDown }
 
     /// Set by the caller: an agent is at work, so the outline glows (`Glow.swift`).
     var glows = false
@@ -117,8 +129,10 @@ final class Pill {
     /// Seconds since it started shrinking away.
     private var dismissAge: Double?
 
-    func open() { isOpen = true }
+    func open() { isOpen = true; peekDown = false; peek = nil }
     func close() { isOpen = false }
+    func drop(_ notice: DoneNotice) { peek = notice; peekDown = true }
+    func fold() { peekDown = false }
 
     /// Sizes the window and its bitmap for the display's scale; true when it changed. Asked
     /// again and again, since the scale changes under a running app (Settings, or a session moving
@@ -131,8 +145,8 @@ final class Pill {
         dpi = now
         WinText.rescale(Double(now) / 96)
         windowWidth = Int((720 * scale).rounded())
-        // Room for the open notch and its spring's overshoot.
-        height = Int(((Self.openHeight(rows: Self.maxRows) * 1.08 + Self.glowReach) * scale).rounded())
+        // Room for the open notch or a dropdown and its spring's overshoot.
+        height = Int(((max(Self.openHeight(rows: Self.maxRows), Self.peekMaxHeight) * 1.08 + Self.glowReach) * scale).rounded())
         guard let (made, bits) = Pill.dib(dc: screenDC, width: windowWidth, height: height) else { return true }
         SelectObject(memDC, made)
         if let bitmap { DeleteObject(bitmap) }
@@ -203,17 +217,17 @@ final class Pill {
             oldLabel = (before, labelIn)
             labelIn = 0
             wipe = 0
-            if !isOpen { toolWipe = 0 }
+            if !isExpanded { toolWipe = 0 }
         }
         let wasShowing = layout != nil
         layout = next
-        if next == nil, wasShowing, !isOpen, openness < 0.001 {
+        if next == nil, wasShowing, !isExpanded, openness < 0.001 {
             // The surface keeps its width while it shrinks; it goes back to the notch's after.
             dismissAge = 0
             return
         }
         targetWidth = next.map { Self.inset * 2 + Self.middle + Double($0.wingWidth) * 2 } ?? Self.idleWidth
-        if next != nil, !wasShowing || dismissAge != nil, !isOpen, openness < 0.001 {
+        if next != nil, !wasShowing || dismissAge != nil, !isExpanded, openness < 0.001 {
             dismissAge = nil
             revealAge = 0
             (jellyX, jellyY, jellyVelocity) = (0.55, 0.78, (0, 0))
@@ -252,7 +266,7 @@ final class Pill {
         abs(width - targetWidth) > 0.05 || abs(velocity) > 0.05 || !entering.isEmpty || !leaving.isEmpty
             || oldLabel != nil || wipe != nil || breathes
             || (bodyWanted ? bodyAlpha < 1 || abs(outset) > 0.01 || abs(outsetVelocity) > 0.01 : bodyAlpha > 0)
-            || abs(openness - (isOpen ? 1 : 0)) > 0.001 || abs(opennessVelocity) > 0.001
+            || abs(openness - (isExpanded ? 1 : 0)) > 0.001 || abs(opennessVelocity) > 0.001 || peekDown
             || glows || glowAlpha > 0 || toolWipe != nil || revealAge != nil || dismissAge != nil
     }
 
@@ -260,9 +274,10 @@ final class Pill {
     /// hidden it is the notch's own width.
     var hitBox: RECT {
         let cx = Double(windowLeft) + Double(windowWidth) / 2
-        if isOpen {
-            let half = Self.openWidth * scale / 2
-            return RECT(left: LONG(cx - half), top: 0, right: LONG(cx + half), bottom: LONG(openHeight * scale))
+        if isExpanded {
+            let size = expandedSize
+            let half = size.width * scale / 2
+            return RECT(left: LONG(cx - half), top: 0, right: LONG(cx + half), bottom: LONG(size.height * scale))
         }
         let half = (bodyAlpha > 0 ? width + 2 * max(outset, 0) : Self.middle) * scale / 2
         return RECT(left: LONG(cx - half), top: 0, right: LONG(cx + half), bottom: LONG(Self.pillHeight * scale))
@@ -276,7 +291,14 @@ final class Pill {
         let p = openness, held = min(max(openness, 0), 1)
         let w = (width + 2 * outset) * jellyX, h = (Self.pillHeight + outset) * jellyY
         let squeeze = min(jellyX, jellyY, 1)
-        return (w + (Self.openWidth - w) * p, h + (openHeight - h) * p, (14 + 10 * held) * squeeze, (6 + 13 * held) * squeeze)
+        let to = expandedSize
+        return (w + (to.width - w) * p, h + (to.height - h) * p, (14 + 10 * held) * squeeze, (6 + 13 * held) * squeeze)
+    }
+
+    /// The body's size open, or with the dropdown down (kept while it folds).
+    private var expandedSize: (width: Double, height: Double) {
+        if !isOpen, let peek { return (Self.peekWidth, peekHeight(peek)) }
+        return (Self.openWidth, openHeight)
     }
 
     /// One frame of motion: the width springs (response 0.45 s, damping 0.72, the Mac notch's
@@ -303,16 +325,16 @@ final class Pill {
         if let progress = wipe { wipe = progress + dt / 0.39 >= 1 ? nil : progress + dt / 0.39 }
         glowAlpha = glows ? min(1, glowAlpha + dt / 0.3) : max(0, glowAlpha - dt / 0.3)
         if let t = toolWipe { toolWipe = t + dt >= Self.wipeEnd ? nil : t + dt }
-        let (response, damping) = isOpen ? (0.5, 0.72) : (0.3, 1.0)
+        let (response, damping) = isExpanded ? (0.5, 0.72) : (0.3, 1.0)
         let stiffness = pow(2 * Double.pi / response, 2), friction = 2 * damping * stiffness.squareRoot()
         var left = dt
         while left > 0 {
             let h = min(left, 1.0 / 240)
-            opennessVelocity += (-stiffness * (openness - (isOpen ? 1 : 0)) - friction * opennessVelocity) * h
+            opennessVelocity += (-stiffness * (openness - (isExpanded ? 1 : 0)) - friction * opennessVelocity) * h
             openness += opennessVelocity * h
             left -= h
         }
-        if !isOpen, openness < 0.001 { openness = 0; opennessVelocity = 0 }
+        if !isExpanded, openness < 0.001 { openness = 0; opennessVelocity = 0; peek = nil }
         stepJelly(dt)
         stepBody(dt, now: now)
         render(now: now)
@@ -449,7 +471,10 @@ final class Pill {
             drawGlow(now: now, rows: lit)
         }
         drawWings(now: now)
-        if openness > 0.35 { drawOpen(alpha: min(1, (openness - 0.35) / 0.65) * bodyAlpha) }
+        if openness > 0.35 {
+            let alpha = min(1, (openness - 0.35) / 0.65) * bodyAlpha
+            if !isOpen, let peek { drawPeek(peek, alpha: alpha, now: now) } else { drawOpen(alpha: alpha) }
+        }
         present(rows: max(rows, lit))
     }
 
