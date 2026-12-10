@@ -120,19 +120,23 @@ extension Pill {
     func drawQuestion(_ notice: QuestionNotice, alpha: Double, now: Date) {
         let goTitle = notice.goTitle
         let age = now.timeIntervalSince(peekShownAt)
-        func popIn(_ delay: Double) -> Double { alpha * min(1, max(0, (age - delay) / 0.3)) }
         let question = notice.questions[notice.step], layout = layouts(notice)[notice.step]
+        let width = questionRight - questionLeft
 
         // Claude and 질문 beside the notch; ✕ leaves it to Claude's picker.
-        opacity = popIn(0)
-        draw(AgentIcon.claude, x: questionLeft + 6.5, y: 16, size: 13)
-        text(L("질문", "Question"), .ui(.semibold), size: 12, x: questionLeft + 19, clip: 100, y: 16, rgb: Self.claude, alpha: 1)
-        let close = questionClose
-        roundRect(close.x, close.y, close.w, close.h, radius: 11, fill: (Pill.white, hovering(close) ? 0.14 : 0.08), stroke: nil)
-        cross(x: close.x + 11, y: 16)
+        popIn(age: age, alpha: alpha, box: (questionLeft - 4, 0, width + 8, 32)) {
+            draw(AgentIcon.claude, x: questionLeft + 6.5, y: 16, size: 13)
+            text(L("질문", "Question"), .ui(.semibold), size: 12, x: questionLeft + 19, clip: 100, y: 16, rgb: Self.claude, alpha: 1)
+            let close = questionClose
+            roundRect(close.x, close.y, close.w, close.h, radius: 11, fill: (Pill.white, hovering(close) ? 0.14 : 0.08), stroke: nil)
+            cross(x: close.x + 11, y: 16)
+        }
+
+        // The session, the question and the footer come with the dropdown; the options rise in
+        // one after another.
+        opacity = alpha
 
         // The session: its name at full ink, the folder beside it dimmer, or the folder alone.
-        let width = questionRight - questionLeft
         let label = notice.label, hasTitle = !(label.title ?? "").isEmpty
         var x = questionLeft
         let sessionMid = Self.sessionTop + Self.sessionLine / 2
@@ -163,28 +167,13 @@ extension Pill {
         // The options, each a row with its circle or box.
         let picked = notice.picks[notice.step] ?? []
         for (index, box) in optionBoxes(notice).enumerated() {
-            opacity = popIn(Double(min(index, 6)) * 0.035)
-            let on = picked.contains(index), over = hovering(box)
-            roundRect(box.x, box.y, box.w, box.h, radius: 10,
-                      fill: on ? (Self.orange, 0.2) : (Pill.white, over ? 0.1 : 0.06),
-                      stroke: on ? (Self.orange, 0.7) : nil)
-            let option = layout.options[index]
-            var line = box.y + 8 + Self.labelLine / 2
-            mark(x: box.x + 12, y: line, multiSelect: question.multiSelect, picked: on)
-            let textX = box.x + 12 + 12 + 8, clip = box.x + box.w - 12 - textX
-            for label in option.label {
-                text(label, .ui(.medium), size: 13, x: textX, clip: clip, y: line, rgb: Pill.white, alpha: 1)
-                line += Self.labelLine
-            }
-            line += 2 - Self.labelLine / 2 + Self.descriptionLine / 2
-            for description in option.description {
-                text(description, .ui(nil), size: 12, x: textX, clip: clip, y: line, rgb: Pill.white, alpha: 0.5)
-                line += Self.descriptionLine
+            popIn(.rise, age: age, delay: Double(min(index, 6)) * 0.035, alpha: alpha, box: (box.x - 2, box.y - 2, box.w + 4, box.h + 4)) {
+                drawOption(index, in: box, question: question, layout: layout, picked: picked.contains(index))
             }
         }
 
         // 이전 or where else to answer, then 다음 or 보내기, then the way to the session.
-        opacity = popIn(0.07)
+        opacity = alpha
         let mid = footerTop(notice) + Self.footerHeight / 2
         if let back = backBox(notice) {
             roundRect(back.x, back.y, back.w, back.h, radius: 10, fill: hovering(back) ? (Pill.white, 0.06) : nil,
@@ -207,6 +196,28 @@ extension Pill {
         terminalGlyph(x: go.x + 14, y: mid)
         text(goTitle, .ui(.semibold), size: 12.5, x: go.x + 14 + 13 + 5, clip: go.w, y: mid, rgb: Pill.white, alpha: 1)
         opacity = 1
+    }
+
+    /// One option: its row, its circle or box, the label and the description.
+    private func drawOption(_ index: Int, in box: (x: Double, y: Double, w: Double, h: Double), question: AgentInputQuestion,
+                            layout: QuestionLayout, picked on: Bool) {
+        let over = hovering(box)
+        roundRect(box.x, box.y, box.w, box.h, radius: 10,
+                  fill: on ? (Self.orange, 0.2) : (Pill.white, over ? 0.1 : 0.06),
+                  stroke: on ? (Self.orange, 0.7) : nil)
+        let option = layout.options[index]
+        var line = box.y + 8 + Self.labelLine / 2
+        mark(x: box.x + 12, y: line, multiSelect: question.multiSelect, picked: on)
+        let textX = box.x + 12 + 12 + 8, clip = box.x + box.w - 12 - textX
+        for label in option.label {
+            text(label, .ui(.medium), size: 13, x: textX, clip: clip, y: line, rgb: Pill.white, alpha: 1)
+            line += Self.labelLine
+        }
+        line += 2 - Self.labelLine / 2 + Self.descriptionLine / 2
+        for description in option.description {
+            text(description, .ui(nil), size: 12, x: textX, clip: clip, y: line, rgb: Pill.white, alpha: 0.5)
+            line += Self.descriptionLine
+        }
     }
 
     /// SF Symbols' circle and checkmark.circle.fill, or square and checkmark.square.fill, at 12 pt.

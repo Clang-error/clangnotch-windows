@@ -72,61 +72,97 @@ extension Pill {
 
     func drawPeek(_ notice: DoneNotice, alpha: Double, now: Date) {
         let age = now.timeIntervalSince(notice.at)
-        // The Mac's PopIn: each part fades in on a 0.3 s spring, the button 0.07 s after.
-        func popIn(_ delay: Double) -> Double { alpha * min(1, max(0, (age - delay) / 0.3)) }
+        let width = peekRight - peekLeft
 
         // The first row, either side of the notch: the agent and 완료, then the time and close.
-        opacity = popIn(0)
-        draw(AgentIcon.claude, x: peekLeft + 6.5, y: 16, size: 13)
-        text(L("완료", "Done"), .ui(.semibold), size: 12, x: peekLeft + 19, clip: 100, y: 16, rgb: Self.accent, alpha: 1)
-        let close = closeBox
-        roundRect(close.x, close.y, close.w, close.h, radius: 11, fill: (Pill.white, 0.08), stroke: nil)
-        cross(x: close.x + 11, y: 16)
-        if let elapsed = notice.turn.elapsed, elapsed >= 1 {
-            let s = Int(elapsed.rounded())
-            let label = s < 60 ? L("\(s)초", "\(s)s") : L("\(s / 60)분 \(s % 60)초", "\(s / 60)m \(s % 60)s")
-            let w = Double(WinText.width(label, .ui(.medium), size: 11))
-            text(label, .ui(.medium), size: 11, x: close.x - 6 - w, clip: w + 1, y: 16, rgb: Pill.white, alpha: 0.55)
+        popIn(age: age, alpha: alpha, box: (peekLeft - 4, 0, width + 8, 32)) {
+            draw(AgentIcon.claude, x: peekLeft + 6.5, y: 16, size: 13)
+            text(L("완료", "Done"), .ui(.semibold), size: 12, x: peekLeft + 19, clip: 100, y: 16, rgb: Self.accent, alpha: 1)
+            let close = closeBox
+            roundRect(close.x, close.y, close.w, close.h, radius: 11, fill: (Pill.white, 0.08), stroke: nil)
+            cross(x: close.x + 11, y: 16)
+            if let elapsed = notice.turn.elapsed, elapsed >= 1 {
+                let s = Int(elapsed.rounded())
+                let label = s < 60 ? L("\(s)초", "\(s)s") : L("\(s / 60)분 \(s % 60)초", "\(s / 60)m \(s % 60)s")
+                let w = Double(WinText.width(label, .ui(.medium), size: 11))
+                text(label, .ui(.medium), size: 11, x: close.x - 6 - w, clip: w + 1, y: 16, rgb: Pill.white, alpha: 0.55)
+            }
         }
 
         // The check beside the session's name and the headline.
         let row = rowHeight(notice), lines = headline(notice)
-        check(x: peekLeft + Self.checkSize / 2, y: Self.peekTop + row / 2, age: age)
-        let block = Self.nameLine + 3 + Double(lines.count) * Self.headlineLine
-        var y = Self.peekTop + (row - block) / 2 + Self.nameLine / 2
-        var x = textLeft
-        let label = notice.label, hasTitle = !(label.title ?? "").isEmpty
-        if let title = label.title, hasTitle {
-            let w = min(Double(WinText.width(title, .ui(.semibold), size: 15)), peekRight - x)
-            text(title, .ui(.semibold), size: 15, x: x, clip: w + 1, y: y, rgb: Pill.white, alpha: 1)
-            x += w + 6
-        }
-        if !label.folder.isEmpty, x < peekRight {
-            text(label.folder, .ui(hasTitle ? nil : .semibold), size: 15, x: x, clip: peekRight - x, y: y,
-                 rgb: Pill.white, alpha: hasTitle ? 0.7 : 1)
-        }
-        y += Self.nameLine / 2 + 3 + Self.headlineLine / 2
-        for line in lines {
-            text(line, .ui(nil), size: 12.5, x: textLeft, clip: peekRight - textLeft, y: y, rgb: Pill.white, alpha: 0.8)
-            y += Self.headlineLine
+        popIn(age: age, alpha: alpha, box: (peekLeft - 4, Self.peekTop - 6, width + 8, row + 12)) {
+            check(x: peekLeft + Self.checkSize / 2, y: Self.peekTop + row / 2, age: age)
+            let block = Self.nameLine + 3 + Double(lines.count) * Self.headlineLine
+            var y = Self.peekTop + (row - block) / 2 + Self.nameLine / 2
+            var x = textLeft
+            let label = notice.label, hasTitle = !(label.title ?? "").isEmpty
+            if let title = label.title, hasTitle {
+                let w = min(Double(WinText.width(title, .ui(.semibold), size: 15)), peekRight - x)
+                text(title, .ui(.semibold), size: 15, x: x, clip: w + 1, y: y, rgb: Pill.white, alpha: 1)
+                x += w + 6
+            }
+            if !label.folder.isEmpty, x < peekRight {
+                text(label.folder, .ui(hasTitle ? nil : .semibold), size: 15, x: x, clip: peekRight - x, y: y,
+                     rgb: Pill.white, alpha: hasTitle ? 0.7 : 1)
+            }
+            y += Self.nameLine / 2 + 3 + Self.headlineLine / 2
+            for line in lines {
+                text(line, .ui(nil), size: 12.5, x: textLeft, clip: peekRight - textLeft, y: y, rgb: Pill.white, alpha: 0.8)
+                y += Self.headlineLine
+            }
         }
 
-        // The button, a little brighter under the cursor.
-        opacity = popIn(0.07)
+        // The button, a little brighter under the cursor. The Mac's `NewHighlight` at 0.25 s:
+        // it swells to 1.06 about its middle under a white outline, then settles.
         let button = buttonBox(notice)
-        let over = hovering(button)
-        roundRect(button.x, button.y, button.w, button.h, radius: 10, fill: (Pill.white, over ? 0.18 : 0.12), stroke: nil)
-        let title = notice.buttonTitle
-        let titleWidth = Double(WinText.width(title, .ui(.semibold), size: 12.5))
-        let iconWidth = notice.window == nil ? 0 : 13.0
-        var left = button.x + (button.w - iconWidth - (iconWidth > 0 ? 5 : 0) - titleWidth) / 2
-        let mid = button.y + button.h / 2
-        if iconWidth > 0 {
-            terminalGlyph(x: left, y: mid)
-            left += iconWidth + 5
+        let area = (button.x - 6, button.y - 6, button.w + 12, button.h + 12)
+        guard let pop = Self.pop(age: age, delay: 0.07, alpha: alpha, box: area) else { return }
+        let lit = Self.highlight(age - 0.25)
+        var swollen = pop
+        let grow = 1 + 0.06 * lit
+        swollen.scale = pop.scale * grow
+        swollen.x = pop.scale * (button.x + button.w / 2) * (1 - grow) + pop.x
+        swollen.y = pop.scale * (button.y + button.h / 2) * (1 - grow) + pop.y
+        layer(box: area, swollen) {
+            let over = hovering(button)
+            roundRect(button.x, button.y, button.w, button.h, radius: 10, fill: (Pill.white, over ? 0.18 : 0.12), stroke: nil)
+            let title = notice.buttonTitle
+            let titleWidth = Double(WinText.width(title, .ui(.semibold), size: 12.5))
+            let iconWidth = notice.window == nil ? 0 : 13.0
+            var left = button.x + (button.w - iconWidth - (iconWidth > 0 ? 5 : 0) - titleWidth) / 2
+            let mid = button.y + button.h / 2
+            if iconWidth > 0 {
+                terminalGlyph(x: left, y: mid)
+                left += iconWidth + 5
+            }
+            text(title, .ui(.semibold), size: 12.5, x: left, clip: titleWidth + 2, y: mid, rgb: Pill.white, alpha: 1)
         }
-        text(title, .ui(.semibold), size: 12.5, x: left, clip: titleWidth + 2, y: mid, rgb: Pill.white, alpha: 1)
+        if lit > 0 {
+            layer(box: area, pop) { outline(button, radius: 10, width: 1.5, alpha: 0.75 * lit) }
+        }
         opacity = 1
+    }
+
+    /// `NewHighlight`'s swell, `t` seconds after it starts: a spring up (0.25 s, damping 0.55),
+    /// and from 0.45 s an ease out back to nothing over 0.3 s.
+    static func highlight(_ t: Double) -> Double {
+        guard t > 0 else { return 0 }
+        let up = spring(min(t, 0.45), response: 0.25, damping: 0.55)
+        guard t > 0.45 else { return up }
+        let u = min(1, (t - 0.45) / 0.3)
+        return up * (1 - u) * (1 - u)
+    }
+
+    /// A line `width` DIPs thick just inside a rounded box.
+    func outline(_ box: (x: Double, y: Double, w: Double, h: Double), radius: Double, width: Double, alpha: Double) {
+        let s = scale, r = radius * s, half = width * s / 2
+        let cx = (box.x + box.w / 2) * s, cy = (box.y + box.h / 2) * s, hw = box.w * s / 2, hh = box.h * s / 2
+        paint(box.x, box.y, box.w, box.h, rgb: Pill.white) { px, py in
+            let qx = abs(px - cx) - (hw - r), qy = abs(py - cy) - (hh - r)
+            let d = (max(qx, 0) * max(qx, 0) + max(qy, 0) * max(qy, 0)).squareRoot() + min(max(qx, qy), 0) - r
+            return min(max(half - abs(d + half) + 0.5, 0), 1) * alpha
+        }
     }
 
     /// The Mac's `DoneCheckmarkView` at 34 pt: the ring draws round in 0.5 s, the tick follows at

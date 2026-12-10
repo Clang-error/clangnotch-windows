@@ -36,6 +36,8 @@ final class Pill {
     private var screenDC: HDC?
     private var memDC: HDC?
     private var pixels: UnsafeMutablePointer<UInt32>!
+    /// Where a part that springs in is drawn before it is laid in moved (`layer`).
+    private var scratch: UnsafeMutablePointer<UInt32>?
 
     /// DIPs, the Mac's closed notch on a display without a notch: the wings sit either side of a
     /// 185 pt notch, 8 pt in from the body's ends, and with nothing to show only the notch is left.
@@ -185,6 +187,8 @@ final class Pill {
         if let bitmap { DeleteObject(bitmap) }
         bitmap = made
         pixels = bits.assumingMemoryBound(to: UInt32.self)
+        scratch?.deallocate()
+        scratch = .allocate(capacity: windowWidth * height)
         return true
     }
 
@@ -739,6 +743,102 @@ final class Pill {
         let b0 = Double(p & 0xFF), g0 = Double((p >> 8) & 0xFF), r0 = Double((p >> 16) & 0xFF)
         func mix(_ base: Double, _ add: Double) -> UInt32 { UInt32(min(255, base + add * c * (1 - base / 255))) }
         pixels[y * windowWidth + x] = (p & 0xFF00_0000) | mix(r0, rgb.0) << 16 | mix(g0, rgb.1) << 8 | mix(b0, rgb.2)
+    }
+
+    // MARK: Parts that spring in
+
+    enum PopStyle { case scale, rise }
+
+    /// SwiftUI's `spring(response:dampingFraction:)` from 0 to 1, `t` seconds in.
+    static func spring(_ t: Double, response: Double, damping: Double) -> Double {
+        guard t > 0 else { return 0 }
+        let w0 = 2 * Double.pi / response, decay = damping * w0
+        let wd = w0 * (1 - damping * damping).squareRoot()
+        return 1 - exp(-decay * t) * (cos(wd * t) + decay / wd * sin(wd * t))
+    }
+
+    /// Where a part is on its way in: its alpha, and the scale and move that put it there
+    /// (`X = scale·x + x`, `Y = scale·y + y`, DIPs); nil before it starts, settled after 1 s.
+    struct Pop {
+        var alpha: Double
+        var scale = 1.0
+        var x = 0.0, y = 0.0
+        var settled: Bool { scale == 1 && x == 0 && y == 0 }
+    }
+
+    /// The Mac's `PopIn`: a part springs in `delay` after its dropdown came (response 0.3 s,
+    /// damping 0.6), from 85% of its size about its top's middle, or (`rise`) from 6 pt lower,
+    /// fading in as it goes.
+    static func pop(_ style: PopStyle = .scale, age: Double, delay: Double = 0, alpha: Double,
+                    box: (x: Double, y: Double, w: Double, h: Double)) -> Pop? {
+        let t = age - delay
+        guard t > 0 else { return nil }
+        guard t < 1 else { return Pop(alpha: alpha) }
+        let p = spring(t, response: 0.3, damping: 0.6)
+        switch style {
+        case .scale:
+            let k = 0.85 + 0.15 * p, ax = box.x + box.w / 2, ay = box.y
+            return Pop(alpha: alpha * min(1, p), scale: k, x: ax * (1 - k), y: ay * (1 - k))
+        case .rise:
+            return Pop(alpha: alpha * min(1, p), y: 6 * (1 - p))
+        }
+    }
+
+    /// Draws a part as `pop` has it; `box` holds what `draw` paints.
+    func popIn(_ style: PopStyle = .scale, age: Double, delay: Double = 0, alpha: Double,
+               box: (x: Double, y: Double, w: Double, h: Double), draw: () -> Void) {
+        guard let pop = Self.pop(style, age: age, delay: delay, alpha: alpha, box: box) else { return }
+        layer(box: box, pop, draw: draw)
+    }
+
+    /// Paints `draw` aside, then lays it in moved as `pop` says, each pixel sampled back from
+    /// the part between its four nearest. A settled part is painted in place.
+    func layer(box: (x: Double, y: Double, w: Double, h: Double), _ pop: Pop, draw: () -> Void) {
+        guard !pop.settled else { opacity = pop.alpha; draw(); return }
+        let k = pop.scale, alpha = pop.alpha
+        guard alpha > 0, k > 0, let scratch else { return }
+        let s = scale, w = windowWidth, shown = opacity
+        let x0 = max(0, Int((box.x * s).rounded(.down)) - 2), x1 = min(w, Int(((box.x + box.w) * s).rounded(.up)) + 2)
+        let y0 = max(0, Int((box.y * s).rounded(.down)) - 2), y1 = min(height, Int(((box.y + box.h) * s).rounded(.up)) + 2)
+        guard x0 < x1, y0 < y1 else { return }
+        for y in y0..<y1 { (scratch + y * w + x0).update(repeating: 0, count: x1 - x0) }
+        let main = pixels
+        pixels = scratch
+        opacity = 1
+        draw()
+        pixels = main
+        opacity = shown
+
+        let tx = pop.x * s, ty = pop.y * s
+        let (left, right) = bodyEdges()
+        let from = max(left, Int(Double(x0) * k + tx)), to = min(right, Int((Double(x1) * k + tx).rounded(.up)))
+        let top = max(0, Int(Double(y0) * k + ty)), bottom = min(bodyBottom, Int((Double(y1) * k + ty).rounded(.up)))
+        guard from < to, top < bottom else { return }
+        func texel(_ x: Int, _ y: Int) -> UInt32 {
+            x >= x0 && x < x1 && y >= y0 && y < y1 ? scratch[y * w + x] : 0
+        }
+        for yy in top..<bottom {
+            let sy = (Double(yy) + 0.5 - ty) / k - 0.5
+            let fy = sy.rounded(.down), vy = sy - fy, iy = Int(fy)
+            for xx in from..<to {
+                let sx = (Double(xx) + 0.5 - tx) / k - 0.5
+                let fx = sx.rounded(.down), vx = sx - fx, ix = Int(fx)
+                var r = 0.0, g = 0.0, b = 0.0, a = 0.0
+                func add(_ t: UInt32, _ weight: Double) {
+                    guard t != 0, weight > 0 else { return }
+                    a += Double(t >> 24) * weight
+                    r += Double((t >> 16) & 0xFF) * weight
+                    g += Double((t >> 8) & 0xFF) * weight
+                    b += Double(t & 0xFF) * weight
+                }
+                add(texel(ix, iy), (1 - vx) * (1 - vy))
+                add(texel(ix + 1, iy), vx * (1 - vy))
+                add(texel(ix, iy + 1), (1 - vx) * vy)
+                add(texel(ix + 1, iy + 1), vx * vy)
+                guard a > 0 else { continue }
+                blend(xx, yy, r: r * alpha, g: g * alpha, b: b * alpha, a: a / 255 * alpha)
+            }
+        }
     }
 
     /// Only the rows in use go to the screen: the window is as tall as the body.

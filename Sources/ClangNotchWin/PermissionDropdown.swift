@@ -93,11 +93,59 @@ extension Pill {
 
     func drawPermission(_ notice: PermissionNotice, alpha: Double, now: Date) {
         let age = now.timeIntervalSince(peekShownAt)
-        func popIn(_ delay: Double) -> Double { alpha * min(1, max(0, (age - delay) / 0.3)) }
         let layout = layout(notice)
+        let width = peekRight - peekLeft
 
         // The first row: Claude, 권한 and the place in the queue; the warning and ✕ on the right.
-        opacity = popIn(0)
+        popIn(age: age, alpha: alpha, box: (peekLeft - 4, 0, width + 8, 32)) { drawPermissionHeader(notice) }
+
+        // The tool and its folder.
+        popIn(age: age, alpha: alpha, box: (peekLeft - 2, Self.bodyTop - 2, width + 4, Self.toolRow + 4)) {
+            let toolMid = Self.bodyTop + Self.toolRow / 2
+            let toolWidth = min(Double(WinText.width(notice.toolName, .ui(.semibold), size: 13.5)), width)
+            text(notice.toolName, .ui(.semibold), size: 13.5, x: peekLeft, clip: toolWidth + 1, y: toolMid, rgb: Pill.white, alpha: 1)
+            let folderX = peekLeft + toolWidth + 6
+            if folderX < peekRight {
+                text(notice.folder, .ui(nil), size: 12, x: folderX, clip: peekRight - folderX, y: toolMid, rgb: Pill.white, alpha: 0.5)
+            }
+        }
+
+        // The risks, a capsule each: they come with the dropdown, as the Mac's banner does.
+        opacity = alpha
+        var y = layout.riskTop
+        for risk in notice.risks {
+            let w = min(Double(WinText.width(risk.reason, .ui(.semibold), size: 11.5)) + 18 + 14, width)
+            roundRect(peekLeft, y, w, Self.riskRow, radius: Self.riskRow / 2, fill: (Self.warning, 0.16), stroke: nil)
+            warningGlyph(x: peekLeft + 9, y: y + Self.riskRow / 2)
+            text(risk.reason, .ui(.semibold), size: 11.5, x: peekLeft + 9 + 14, clip: w - 23, y: y + Self.riskRow / 2,
+                 rgb: Self.warning, alpha: 1)
+            y += Self.riskRow + 4
+        }
+
+        // What it will do.
+        if layout.boxHeight > 0 {
+            popIn(age: age, delay: 0.035, alpha: alpha, box: (peekLeft - 2, layout.boxTop - 2, width + 4, layout.boxHeight + 4)) {
+                roundRect(peekLeft, layout.boxTop, width, layout.boxHeight, radius: 10, fill: (Pill.white, 0.07), stroke: nil)
+                var line = layout.boxTop + 8 + Self.detailLine / 2
+                for text in layout.lines {
+                    self.text(text, .mono, size: 11.5, x: peekLeft + 11, clip: width - 22, y: line, rgb: Pill.white, alpha: 0.9)
+                    line += Self.detailLine
+                }
+                if let note = layout.note {
+                    text(note, .ui(.semibold), size: 10, x: peekLeft + 11, clip: width - 22, y: line - Self.detailLine / 2 + 2 + Self.noteLine / 2,
+                         rgb: Pill.white, alpha: 0.5)
+                }
+            }
+        }
+
+        // 터미널에서, 거부, 허용.
+        let boxes = buttonBoxes(notice)
+        let row = (boxes[0].x - 4, boxes[0].y - 4, boxes[2].x + boxes[2].w - boxes[0].x + 8, boxes[0].h + 8)
+        popIn(age: age, delay: 0.07, alpha: alpha, box: row) { drawPermissionButtons(notice, boxes: boxes, now: now) }
+        opacity = 1
+    }
+
+    private func drawPermissionHeader(_ notice: PermissionNotice) {
         draw(AgentIcon.claude, x: peekLeft + 6.5, y: 16, size: 13)
         let title = L("권한", "Permission")
         let titleWidth = Double(WinText.width(title, .ui(.semibold), size: 12))
@@ -116,45 +164,9 @@ extension Pill {
             text(label, .ui(.semibold), size: 12, x: x, clip: w + 2, y: 16, rgb: Self.warning, alpha: 1)
             warningGlyph(x: x - 4 - 11, y: 16)
         }
+    }
 
-        // The tool and its folder.
-        let toolMid = Self.bodyTop + Self.toolRow / 2
-        let toolWidth = min(Double(WinText.width(notice.toolName, .ui(.semibold), size: 13.5)), peekRight - peekLeft)
-        text(notice.toolName, .ui(.semibold), size: 13.5, x: peekLeft, clip: toolWidth + 1, y: toolMid, rgb: Pill.white, alpha: 1)
-        let folderX = peekLeft + toolWidth + 6
-        if folderX < peekRight {
-            text(notice.folder, .ui(nil), size: 12, x: folderX, clip: peekRight - folderX, y: toolMid, rgb: Pill.white, alpha: 0.5)
-        }
-
-        // The risks, a capsule each.
-        var y = layout.riskTop
-        for risk in notice.risks {
-            let w = min(Double(WinText.width(risk.reason, .ui(.semibold), size: 11.5)) + 18 + 14, peekRight - peekLeft)
-            roundRect(peekLeft, y, w, Self.riskRow, radius: Self.riskRow / 2, fill: (Self.warning, 0.16), stroke: nil)
-            warningGlyph(x: peekLeft + 9, y: y + Self.riskRow / 2)
-            text(risk.reason, .ui(.semibold), size: 11.5, x: peekLeft + 9 + 14, clip: w - 23, y: y + Self.riskRow / 2,
-                 rgb: Self.warning, alpha: 1)
-            y += Self.riskRow + 4
-        }
-
-        // What it will do.
-        if layout.boxHeight > 0 {
-            opacity = popIn(0.035)
-            roundRect(peekLeft, layout.boxTop, peekRight - peekLeft, layout.boxHeight, radius: 10, fill: (Pill.white, 0.07), stroke: nil)
-            var line = layout.boxTop + 8 + Self.detailLine / 2
-            for text in layout.lines {
-                self.text(text, .mono, size: 11.5, x: peekLeft + 11, clip: peekRight - peekLeft - 22, y: line, rgb: Pill.white, alpha: 0.9)
-                line += Self.detailLine
-            }
-            if let note = layout.note {
-                text(note, .ui(.semibold), size: 10, x: peekLeft + 11, clip: peekRight - peekLeft - 22, y: line - Self.detailLine / 2 + 2 + Self.noteLine / 2,
-                     rgb: Pill.white, alpha: 0.5)
-            }
-        }
-
-        // 터미널에서, 거부, 허용.
-        opacity = popIn(0.07)
-        let boxes = buttonBoxes(notice)
+    private func drawPermissionButtons(_ notice: PermissionNotice, boxes: [(x: Double, y: Double, w: Double, h: Double)], now: Date) {
         let terminal = boxes[0], deny = boxes[1], allow = boxes[2]
         roundRect(terminal.x, terminal.y, terminal.w, terminal.h, radius: 10,
                   fill: hovering(terminal) ? (Pill.white, 0.06) : nil, stroke: (Pill.white, 0.22))
@@ -181,7 +193,6 @@ extension Pill {
             roundRect(allow.x, allow.y, allow.w, allow.h, radius: 10, fill: (Pill.white, 0.07), stroke: nil)
             label(lockReason(notice), in: allow, alpha: 0.4, glyph: false)
         }
-        opacity = 1
     }
 
     private static func waitLimitLeft(_ notice: PermissionNotice, now: Date) -> Double {
