@@ -63,7 +63,12 @@ final class QuestionQueue {
             return true
         }
         if let older = items.first(where: { $0.notice.sessionId == sessionId }) { release(older.notice) }
-        let notice = QuestionNotice(sessionId: sessionId, label: label(sessionId), questions: questions, input: input, receivedAt: now)
+        // The hook knows the folder even when the transcript's tail didn't say it.
+        var name = label(sessionId)
+        if let cwd = json["cwd"] as? String, let folder = cwd.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last {
+            name.folder = String(folder)
+        }
+        let notice = QuestionNotice(sessionId: sessionId, label: name, questions: questions, input: input, receivedAt: now)
         notice.goTitle = goTitle(sessionId)
         items.append((notice, held))
         return true

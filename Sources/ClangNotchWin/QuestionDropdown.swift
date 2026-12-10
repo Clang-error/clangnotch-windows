@@ -2,14 +2,17 @@ import Foundation
 import WinSDK
 
 /// The Mac's 질문 드롭다운 (`QuestionOptionsView` under `questionHeader`), as wide as the open
-/// notch: Claude and the session's chips beside the notch, then one question at a time with its
-/// options; a single pick goes on by itself, a multi-select one with 다음 or 보내기. Typing an
+/// notch: 질문 beside the notch, the session named as the 완료 드롭다운 names it, then one question
+/// at a time with its options; a single pick goes on by itself, a multi-select one with 다음 or 보내기. Typing an
 /// answer of one's own stays in Claude's picker.
 extension Pill {
     private static let orange = (255.0, 149.0, 0.0)
-    private static let questionTop = 32.0 + 8
+    private static let claude = (230.0, 102.0, 25.0)
+    private static let sessionTop = 32.0 + 8
+    private static let sessionLine = 20.0
     private static let groupLine = 14.0
-    private static let questionLine = 19.0
+    /// The 완료 드롭다운's headline: 12.5 pt at 80%.
+    private static let questionLine = 15.0
     private static let labelLine = 17.0
     private static let descriptionLine = 15.0
     private static let footerHeight = 28.0
@@ -24,13 +27,18 @@ extension Pill {
     var questionRight: Double { Double(windowWidth) / 2 / scale + Self.openWidth / 2 - 16 }
     private var questionClose: (x: Double, y: Double, w: Double, h: Double) { (questionRight - 22, 16 - 11, 22, 22) }
 
+    /// Under the session's name, or in its place when the session is unknown.
+    private func questionTop(_ notice: QuestionNotice) -> Double {
+        Self.sessionTop + (notice.label.isEmpty ? 0 : Self.sessionLine + 6)
+    }
+
     private func layouts(_ notice: QuestionNotice) -> [QuestionLayout] {
         if let kept = questionLines, kept.notice === notice, kept.scale == scale { return kept.layouts }
         let width = questionRight - questionLeft
         let inner = width - 24 - 12 - 8
         let layouts = notice.questions.map { question in
             QuestionLayout(
-                question: WinText.wrap(question.question, .bold, size: 14.5, width: width, lines: 3),
+                question: WinText.wrap(question.question, .ui(nil), size: 12.5, width: width, lines: 4),
                 options: question.options.map { option in
                     (WinText.wrap(option.label, .ui(.medium), size: 13, width: inner, lines: 2),
                      option.description.isEmpty ? [] : WinText.wrap(option.description, .ui(nil), size: 12, width: inner, lines: 2))
@@ -53,14 +61,14 @@ extension Pill {
     /// Sized once for the tallest question, and no taller than the open notch at its most.
     func questionHeight(_ notice: QuestionNotice) -> Double {
         let tallest = zip(notice.questions, layouts(notice)).map { blockHeight($0, $1) }.max() ?? 0
-        return min(Self.questionTop + tallest + 10 + Self.footerHeight + 12, Self.openHeight(rows: Self.maxRows))
+        return min(questionTop(notice) + tallest + 10 + Self.footerHeight + 12, Self.openHeight(rows: Self.maxRows))
     }
 
     private func footerTop(_ notice: QuestionNotice) -> Double { questionHeight(notice) - 12 - Self.footerHeight }
 
     private func optionBoxes(_ notice: QuestionNotice) -> [(x: Double, y: Double, w: Double, h: Double)] {
         let question = notice.questions[notice.step], layout = layouts(notice)[notice.step]
-        var y = Self.questionTop + (question.multiSelect ? Self.groupLine + 4 : 0)
+        var y = questionTop(notice) + (question.multiSelect ? Self.groupLine + 4 : 0)
             + Double(layout.question.count) * Self.questionLine + 8 + 1 + 8
         let limit = footerTop(notice) - 10
         var boxes: [(x: Double, y: Double, w: Double, h: Double)] = []
@@ -115,34 +123,38 @@ extension Pill {
         func popIn(_ delay: Double) -> Double { alpha * min(1, max(0, (age - delay) / 0.3)) }
         let question = notice.questions[notice.step], layout = layouts(notice)[notice.step]
 
-        // Claude and where it asks from, either side of the notch; ✕ leaves it to Claude's picker.
+        // Claude and 질문 beside the notch; ✕ leaves it to Claude's picker.
         opacity = popIn(0)
         draw(AgentIcon.claude, x: questionLeft + 6.5, y: 16, size: 13)
-        let name = "Claude", nameWidth = Double(WinText.width(name, .ui(.semibold), size: 11.5))
-        text(name, .ui(.semibold), size: 11.5, x: questionLeft + 19, clip: nameWidth + 2, y: 16, rgb: Pill.white, alpha: 0.5)
-        var x = questionLeft + 19 + nameWidth + 6
+        text(L("질문", "Question"), .ui(.semibold), size: 12, x: questionLeft + 19, clip: 100, y: 16, rgb: Self.claude, alpha: 1)
         let close = questionClose
-        for chip in [notice.label.title ?? "", notice.label.folder] where !chip.isEmpty {
-            let room = close.x - 8 - x - 12
-            guard room > 20 else { break }
-            let w = min(Double(WinText.width(chip, .ui(.semibold), size: 10)), room)
-            roundRect(x, 16 - 8, w + 12, 16, radius: 8, fill: (Pill.white, 0.1), stroke: nil)
-            text(chip, .ui(.semibold), size: 10, x: x + 6, clip: w, y: 16, rgb: Pill.white, alpha: 0.7)
-            x += w + 12 + 6
-        }
         roundRect(close.x, close.y, close.w, close.h, radius: 11, fill: (Pill.white, hovering(close) ? 0.14 : 0.08), stroke: nil)
         cross(x: close.x + 11, y: 16)
 
-        // The question.
+        // The session: its name at full ink, the folder beside it dimmer, or the folder alone.
         let width = questionRight - questionLeft
-        var y = Self.questionTop
+        let label = notice.label, hasTitle = !(label.title ?? "").isEmpty
+        var x = questionLeft
+        let sessionMid = Self.sessionTop + Self.sessionLine / 2
+        if let title = label.title, hasTitle {
+            let w = min(Double(WinText.width(title, .ui(.semibold), size: 15)), questionRight - x)
+            text(title, .ui(.semibold), size: 15, x: x, clip: w + 1, y: sessionMid, rgb: Pill.white, alpha: 1)
+            x += w + 6
+        }
+        if !label.folder.isEmpty, x < questionRight {
+            text(label.folder, .ui(hasTitle ? nil : .semibold), size: 15, x: x, clip: questionRight - x, y: sessionMid,
+                 rgb: Pill.white, alpha: hasTitle ? 0.7 : 1)
+        }
+
+        // The question.
+        var y = questionTop(notice)
         if question.multiSelect {
             text(L("\(question.header) (복수 선택)", "\(question.header) (multiple choice)"), .ui(.semibold), size: 10.5,
                  x: questionLeft, clip: width, y: y + Self.groupLine / 2, rgb: Self.orange, alpha: 1)
             y += Self.groupLine + 4
         }
         for line in layout.question {
-            text(line, .bold, size: 14.5, x: questionLeft, clip: width, y: y + Self.questionLine / 2, rgb: Pill.white, alpha: 1)
+            text(line, .ui(nil), size: 12.5, x: questionLeft, clip: width, y: y + Self.questionLine / 2, rgb: Pill.white, alpha: 0.8)
             y += Self.questionLine
         }
         y += 8
