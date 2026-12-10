@@ -53,11 +53,12 @@ final class Pill {
     private var memDC: HDC?
     private var pixels: UnsafeMutablePointer<UInt32>!
 
-    /// DIPs: the pill's height, the room at each end, the gap between the wings, the width with nothing to show.
+    /// DIPs, the Mac's closed notch on a display without a notch: the wings sit either side of a
+    /// 185 pt notch, 8 pt in from the body's ends, and with nothing to show only the notch is left.
     static let pillHeight = 32.0
-    static let inset = 10.0
-    static let middle = 12.0
-    static let idleWidth = 120.0
+    static let inset = 8.0
+    static let middle = 185.0
+    static let idleWidth = Pill.middle
 
     // Width spring, in DIPs.
     private var width = Pill.idleWidth
@@ -71,7 +72,7 @@ final class Pill {
 
     init() {
         height = Int((Self.pillHeight * scale).rounded())
-        ear = Int((7 * scale).rounded())
+        ear = Int((6 * scale).rounded())
         windowWidth = Int((720 * scale).rounded())
     }
 
@@ -164,7 +165,7 @@ final class Pill {
     private func render(now: Date) {
         guard let pixels else { return }
         let w = windowWidth, h = Double(height)
-        let half = width * scale / 2, cx = Double(w) / 2, radius = 12 * scale, r = Double(ear)
+        let half = width * scale / 2, cx = Double(w) / 2, radius = 14 * scale, r = Double(ear)
         for y in 0..<height {
             let py = Double(y) + 0.5
             for x in 0..<w {
