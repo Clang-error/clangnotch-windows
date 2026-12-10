@@ -11,8 +11,9 @@ final class ClaudeWatcher {
         var state = ClaudeCodeState()
     }
 
+    /// Sessions written in the last half hour are listed in the open notch.
+    static let listedFor: TimeInterval = 1800
     /// The same limits as the Mac manager's.
-    static let keepQuiet: TimeInterval = 300
     static let staleLineAfter: TimeInterval = 120
     static let turnSafetyTimeout: TimeInterval = 300
     static let historyTailBytes: UInt64 = 50 * 1024
@@ -21,6 +22,8 @@ final class ClaudeWatcher {
         .appendingPathComponent(".claude").appendingPathComponent("projects")
     private var sessions: [String: Watched] = [:]
     private var lastScan = Date.distantPast
+    /// Transcripts made after this are read from their start: all of it is the session now.
+    private let started = Date()
     private(set) var lastDone: (turn: CompletedTurn, at: Date)?
 
     func poll(now: Date) {
@@ -38,6 +41,39 @@ final class ClaudeWatcher {
             .max { ($0.lastUpdateTime ?? .distantPast) < ($1.lastUpdateTime ?? .distantPast) }
     }
 
+    /// The open notch's 세션 줄, the one written last first.
+    var rows: [SessionRow] {
+        sessions.sorted { ($0.value.state.lastUpdateTime ?? .distantPast) > ($1.value.state.lastUpdateTime ?? .distantPast) }
+            .map { id, session in
+                let state = session.state
+                let folder = state.cwd.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init)
+                    ?? session.file.deletingLastPathComponent().lastPathComponent
+                let activity: String
+                if state.isAwaitingInput {
+                    activity = "Waiting"
+                } else if let tool = state.activeTools.first {
+                    activity = tool.displayName
+                } else if state.isActive {
+                    activity = "Thinking"
+                } else {
+                    let said = state.recentMessages.last { $0.role == .user }?.text
+                    activity = (state.title ?? said ?? "").split(separator: "\n").first.map(String.init) ?? ""
+                }
+                return SessionRow(id: id, name: folder, model: ModelName.short(state.model),
+                                  app: Self.appName(state.entrypoint), activity: activity, working: state.isActive)
+            }
+    }
+
+    private static func appName(_ entrypoint: ClaudeEntrypoint) -> String? {
+        switch entrypoint {
+        case .terminal: return "Terminal"
+        case .desktop: return "Claude app"
+        case .vscode: return "VS Code"
+        case .sdk: return "SDK"
+        case .ssh, .unknown: return nil
+        }
+    }
+
     // MARK: Finding sessions
 
     private func scan(now: Date) {
@@ -47,7 +83,7 @@ final class ClaudeWatcher {
             let files = (try? fm.contentsOfDirectory(at: project, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
             for file in files where file.pathExtension == "jsonl" {
                 guard let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                      now.timeIntervalSince(modified) < Self.keepQuiet else { continue }
+                      now.timeIntervalSince(modified) < Self.listedFor else { continue }
                 recent[file.deletingPathExtension().lastPathComponent] = file
             }
         }
@@ -58,8 +94,16 @@ final class ClaudeWatcher {
     }
 
     /// The transcript's last lines are read back as history, then the tail carries on from its end.
+    /// One made while the app runs is read whole as it comes: its first prompt can already sit
+    /// behind the request blob (the whole system prompt) Claude Code writes at its first request.
     private func watch(_ id: String, file: URL, now: Date) {
         guard let handle = try? FileHandle(forReadingFrom: file) else { return }
+        if let made = try? file.resourceValues(forKeys: [.creationDateKey]).creationDate, made > started {
+            sessions[id] = Watched(file: file, tail: SessionFileTail(handle: handle, position: 0,
+                                                                     buffer: JSONLLineBuffer(), label: "claude." + id))
+            readNew(id, now: now)
+            return
+        }
         let end = handle.seekToEndOfFile()
         let history = SessionFileTail.lastLines(of: file, before: end, bytes: Self.historyTailBytes, keep: 50)
         var session = Watched(file: file, tail: SessionFileTail(handle: handle, position: end,
@@ -109,6 +153,8 @@ final class ClaudeWatcher {
         case .compacted, .entry:
             break
         }
+        // The folder the session runs in, which names its row.
+        if let cwd = line.json["cwd"] as? String, !cwd.isEmpty { session.state.cwd = cwd }
         let lineDate = line.at ?? (replaying ? .distantPast : now)
         let old = (!replaying && now.timeIntervalSince(lineDate) > Self.staleLineAfter)
             || lineDate < (session.state.lastUpdateTime ?? .distantPast)
