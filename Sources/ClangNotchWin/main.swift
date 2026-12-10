@@ -11,28 +11,47 @@ pill.create { hwnd, message, wParam, lParam in
     return DefWindowProcW(hwnd, message, wParam, lParam)
 }
 
-/// `--demo` walks through states without an agent, to look at the motion.
-func demoActivity(_ t: Double, start: Date) -> AgentActivity? {
-    let steps: [String?] = [nil, "Thinking", "Bash", "Read", "WebFetch", "Thinking", nil]
-    return steps[Int(t / 2.5) % steps.count].map { AgentActivity(label: $0, since: start) }
-}
-
-/// What the Claude sessions say, in the order the Mac wing says it: Done for 3 s after a turn
-/// ends, then a running tool, a question waiting, or thinking.
-func claudeActivity(_ watcher: ClaudeWatcher, now: Date) -> AgentActivity? {
-    if let done = watcher.lastDone, now.timeIntervalSince(done.at) < 3 {
-        return AgentActivity(label: "Done", since: done.at.addingTimeInterval(-(done.turn.elapsed ?? 0)))
-    }
-    guard let state = watcher.current else { return nil }
-    let since = state.turnStartTime ?? state.lastUpdateTime ?? now
-    if let tool = state.activeTools.first { return AgentActivity(label: tool.displayName, since: since) }
-    if state.isAwaitingInput { return AgentActivity(label: "Question", since: since) }
-    return AgentActivity(label: "Thinking", since: since)
-}
-
 let claude = ClaudeWatcher()
 
-/// `--trace` writes each change of what the pill shows to %TEMP%\clangnotch-trace.log, to check
+/// The facts the shared wing layout reads, gathered as the Mac's `closedWingInput` gathers them.
+func wingInput(_ watcher: ClaudeWatcher, now: Date) -> ClosedWingInput {
+    var input = ClosedWingInput()
+    if let state = watcher.current {
+        let tool: (ClaudeToolExecution) -> ClosedWingInput.Tool = {
+            .init(name: $0.displayName, isRunning: $0.isRunning, duration: $0.isRunning ? "" : $0.formattedDuration)
+        }
+        input.claude.isActive = true
+        input.claude.isWorking = true
+        input.claude.activeTool = state.activeTools.first.map(tool)
+        if !state.isThinking, let recent = state.recentTools.first, let end = recent.endTime, now.timeIntervalSince(end) < 5 {
+            input.claude.recentTool = tool(recent)
+        }
+        input.claude.isQuestionWaiting = state.isAwaitingInput
+        input.claude.iconCount = 1
+        input.claude.turnStart = state.turnStartTime
+    }
+    if let done = watcher.lastDone, now.timeIntervalSince(done.at) < 3 { input.done = .claude }
+    return input
+}
+
+/// `--demo` walks through wing states without an agent, to look at the motion.
+func demoInput(_ t: Double, start: Date) -> ClosedWingInput {
+    var input = ClosedWingInput()
+    let steps: [(String?, Bool)] = [(nil, false), ("", false), ("Bash", false), ("Read", false), ("WebFetch", false),
+                                    ("Edit", false), (nil, true), (nil, false)]
+    let (tool, done) = steps[Int(t / 2.5) % steps.count]
+    if let tool {
+        input.claude.isActive = true
+        input.claude.isWorking = true
+        input.claude.iconCount = 1
+        input.claude.turnStart = start
+        if !tool.isEmpty { input.claude.activeTool = .init(name: tool) }
+    }
+    if done { input.done = .claude }
+    return input
+}
+
+/// `--trace` writes each change of what the wings show to %TEMP%\clangnotch-trace.log, to check
 /// the readers without looking at the screen.
 let trace: FileHandle? = {
     guard CommandLine.arguments.contains("--trace") else { return nil }
@@ -41,12 +60,16 @@ let trace: FileHandle? = {
     return try? FileHandle(forWritingTo: url)
 }()
 var traced: String?
-func record(_ activity: AgentActivity?, now: Date) {
-    guard let trace, activity?.label != traced else { return }
-    traced = activity?.label
-    let line = "\(ISO8601DateFormatter().string(from: now)) \(activity?.label ?? "-")\n"
-    trace.write(Data(line.utf8))
+func record(_ layout: ClosedWingLayout, now: Date) {
+    guard let trace else { return }
+    let text = layout.hasAnyContent
+        ? "\(layout.sourceLabel) [\(layout.left.map(\.id).joined(separator: " "))] [\(layout.right.map(\.id).joined(separator: " "))] wing \(Int(layout.wingWidth))"
+        : "-"
+    guard text != traced else { return }
+    traced = text
+    trace.write(Data("\(ISO8601DateFormatter().string(from: now)) \(text)\n".utf8))
 }
+
 let launched = Date()
 var lastPoll = Date.distantPast
 var lastFrame = Date()
@@ -61,19 +84,20 @@ while true {
     if now.timeIntervalSince(lastPoll) >= 0.5 {
         lastPoll = now
         if !demo { claude.poll(now: now) }
-        let activity = demo ? demoActivity(now.timeIntervalSince(launched), start: launched) : claudeActivity(claude, now: now)
-        record(activity, now: now)
-        pill.show(activity, now: now)
+        let layout = ClosedWingLayout(demo ? demoInput(now.timeIntervalSince(launched), start: launched) : wingInput(claude, now: now))
+        record(layout, now: now)
+        pill.show(layout, now: now)
     }
     let dt = min(now.timeIntervalSince(lastFrame), 1.0 / 20)
     lastFrame = now
     if pill.isAnimating {
-        pill.step(dt)
+        pill.step(dt, now: now)
         // One frame per display refresh.
         DwmFlush()
     } else {
-        pill.step(0)
-        MsgWaitForMultipleObjects(0, nil, false, 250, DWORD(QS_ALLINPUT))
+        pill.step(0, now: now)
+        // The spinner and the elapsed time still move: ten frames a second for the spinner.
+        MsgWaitForMultipleObjects(0, nil, false, pill.hasSpinner ? 100 : 250, DWORD(QS_ALLINPUT))
         lastFrame = Date()
     }
 }
