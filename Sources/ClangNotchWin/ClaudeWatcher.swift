@@ -55,6 +55,11 @@ final class ClaudeWatcher {
 
     func entrypoint(for id: String) -> ClaudeEntrypoint? { sessions[id]?.state.entrypoint }
 
+    /// The tool finished in the transcript since then: Claude's own prompt was answered.
+    func toolLanded(in id: String, tool: String, since: Date) -> Bool {
+        sessions[id]?.state.recentTools.contains { $0.toolName == tool && ($0.endTime ?? .distantPast) >= since } == true
+    }
+
     /// The open notch's 세션 줄, the one written last first.
     var rows: [SessionRow] {
         sessions.sorted { ($0.value.state.lastUpdateTime ?? .distantPast) > ($1.value.state.lastUpdateTime ?? .distantPast) }

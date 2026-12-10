@@ -96,13 +96,28 @@ final class Pill {
     /// The cursor, in screen pixels, set by the caller.
     var cursor = POINT()
 
-    /// The 완료 드롭다운 down or folding (`DoneDropdown.swift`); it opens the body as the open
-    /// notch does, to its own size.
-    private(set) var peek: DoneNotice?
+    /// A dropdown: the body opens as for the open notch, to the dropdown's own size.
+    enum Dropdown {
+        /// 완료 드롭다운 (`DoneDropdown.swift`).
+        case done(DoneNotice)
+        /// 권한 드롭다운 (`PermissionDropdown.swift`).
+        case permission(PermissionNotice)
+    }
+
+    enum DropdownHit { case close, open, terminal, deny, allow }
+
+    /// The dropdown down, or folding.
+    private(set) var peek: Dropdown?
     private(set) var peekDown = false
+    /// When the dropdown's content came: a click on a button before 0.5 s was meant for the one before.
+    private(set) var peekShownAt = Date.distantPast
+    /// Requests waiting, for the 권한 드롭다운's "1/2".
+    var permissionCount = 0
     /// The dropdown's headline in lines, kept per notice and scale: the body's size asks for it
     /// with every pixel run.
     var peekLines: (id: Foundation.UUID, scale: Double, lines: [String])?
+    /// The same for the 권한 드롭다운's text.
+    var permissionLines: (id: Foundation.UUID, scale: Double, lines: [String])?
     /// Open, or a dropdown down: what the body springs toward.
     var isExpanded: Bool { isOpen || peekDown }
 
@@ -131,7 +146,11 @@ final class Pill {
 
     func open() { isOpen = true; peekDown = false; peek = nil }
     func close() { isOpen = false }
-    func drop(_ notice: DoneNotice) { peek = notice; peekDown = true }
+    func drop(_ dropdown: Dropdown, now: Date) {
+        peek = dropdown
+        peekDown = true
+        peekShownAt = now
+    }
     func fold() { peekDown = false }
 
     /// Sizes the window and its bitmap for the display's scale; true when it changed. Asked
@@ -296,8 +315,25 @@ final class Pill {
     }
 
     /// The body's size open, or with the dropdown down (kept while it folds).
+    private func height(of dropdown: Dropdown) -> Double {
+        switch dropdown {
+        case .done(let notice): return peekHeight(notice)
+        case .permission(let notice): return permissionHeight(notice)
+        }
+    }
+
+    /// What a click at a screen point lands on in the dropdown down.
+    func dropdownHit(at point: POINT) -> DropdownHit? {
+        guard peekDown, let peek else { return nil }
+        let x = Double(Int(point.x) - windowLeft) / scale, y = Double(point.y) / scale
+        switch peek {
+        case .done(let notice): return doneHit(notice, x: x, y: y)
+        case .permission(let notice): return permissionHit(notice, x: x, y: y)
+        }
+    }
+
     private var expandedSize: (width: Double, height: Double) {
-        if !isOpen, let peek { return (Self.peekWidth, peekHeight(peek)) }
+        if !isOpen, let peek { return (Self.peekWidth, height(of: peek)) }
         return (Self.openWidth, openHeight)
     }
 
@@ -473,7 +509,11 @@ final class Pill {
         drawWings(now: now)
         if openness > 0.35 {
             let alpha = min(1, (openness - 0.35) / 0.65) * bodyAlpha
-            if !isOpen, let peek { drawPeek(peek, alpha: alpha, now: now) } else { drawOpen(alpha: alpha) }
+            switch isOpen ? nil : peek {
+            case .done(let notice): drawPeek(notice, alpha: alpha, now: now)
+            case .permission(let notice): drawPermission(notice, alpha: alpha, now: now)
+            case nil: drawOpen(alpha: alpha)
+            }
         }
         present(rows: max(rows, lit))
     }

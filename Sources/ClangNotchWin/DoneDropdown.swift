@@ -17,19 +17,20 @@ struct DoneNotice {
 /// then the check, the session's name over Claude's last words, and the button.
 extension Pill {
     static let peekWidth = 482.0
-    private static let peekFrame = 520.0
-    private static let peekInset = 35.0
+    static let peekFrame = 520.0
+    static let peekInset = 35.0
     private static let peekTop = 32.0 + 14
     private static let checkSize = 34.0
     private static let nameLine = 18.0
     private static let headlineLine = 15.0
     private static let buttonHeight = 32.0
-    /// Two lines of headline.
-    static let peekMaxHeight = peekTop + nameLine + 3 + 2 * headlineLine + 18 + buttonHeight + 12
-    private static let accent = (10.0, 133.0, 255.0)
+    /// The tallest a dropdown gets (the 권한 드롭다운's, at its most).
+    static let peekMaxHeight = 330.0
+    static let accent = (10.0, 133.0, 255.0)
 
-    private var peekLeft: Double { Double(windowWidth) / 2 / scale - Self.peekFrame / 2 + Self.peekInset }
-    private var peekRight: Double { Double(windowWidth) / 2 / scale + Self.peekFrame / 2 - Self.peekInset }
+    /// The content's edges, in DIPs from the window's left.
+    var peekLeft: Double { Double(windowWidth) / 2 / scale - Self.peekFrame / 2 + Self.peekInset }
+    var peekRight: Double { Double(windowWidth) / 2 / scale + Self.peekFrame / 2 - Self.peekInset }
     private var textLeft: Double { peekLeft + Self.checkSize + 12 }
 
     private func headline(_ notice: DoneNotice) -> [String] {
@@ -48,24 +49,25 @@ extension Pill {
         Self.peekTop + rowHeight(notice) + 18 + Self.buttonHeight + 12
     }
 
-    private var closeBox: (x: Double, y: Double, w: Double, h: Double) { (peekRight - 22, 16 - 11, 22, 22) }
+    var closeBox: (x: Double, y: Double, w: Double, h: Double) { (peekRight - 22, 16 - 11, 22, 22) }
 
     private func buttonBox(_ notice: DoneNotice) -> (x: Double, y: Double, w: Double, h: Double) {
         (peekLeft, Self.peekTop + rowHeight(notice) + 18, peekRight - peekLeft, Self.buttonHeight)
     }
 
-    enum PeekHit { case close, button }
-
-    /// What a click at a screen point lands on in the dropdown.
-    func peekHit(at point: POINT) -> PeekHit? {
-        guard peekDown, let peek else { return nil }
-        let x = Double(Int(point.x) - windowLeft) / scale, y = Double(point.y) / scale
-        func inside(_ box: (x: Double, y: Double, w: Double, h: Double)) -> Bool {
-            x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h
-        }
-        if inside(closeBox) { return .close }
-        if inside(buttonBox(peek)) { return .button }
+    func doneHit(_ notice: DoneNotice, x: Double, y: Double) -> DropdownHit? {
+        if Self.inside(closeBox, x, y) { return .close }
+        if Self.inside(buttonBox(notice), x, y) { return .open }
         return nil
+    }
+
+    static func inside(_ box: (x: Double, y: Double, w: Double, h: Double), _ x: Double, _ y: Double) -> Bool {
+        x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h
+    }
+
+    /// The cursor over a box, in DIPs.
+    func hovering(_ box: (x: Double, y: Double, w: Double, h: Double)) -> Bool {
+        Self.inside(box, Double(Int(cursor.x) - windowLeft) / scale, Double(cursor.y) / scale)
     }
 
     func drawPeek(_ notice: DoneNotice, alpha: Double, now: Date) {
@@ -112,7 +114,7 @@ extension Pill {
         // The button, a little brighter under the cursor.
         opacity = popIn(0.07)
         let button = buttonBox(notice)
-        let over = peekHit(at: cursor) == .button
+        let over = hovering(button)
         roundRect(button.x, button.y, button.w, button.h, radius: 10, fill: (Pill.white, over ? 0.18 : 0.12), stroke: nil)
         let title = notice.buttonTitle
         let titleWidth = Double(WinText.width(title, .ui(.semibold), size: 12.5))
@@ -172,7 +174,7 @@ extension Pill {
     }
 
     /// Distance from a point to the first `upTo` part of a segment.
-    private static func segment(_ px: Double, _ py: Double, _ a: (Double, Double), _ b: (Double, Double), upTo: Double) -> Double {
+    static func segment(_ px: Double, _ py: Double, _ a: (Double, Double), _ b: (Double, Double), upTo: Double) -> Double {
         let ex = a.0 + (b.0 - a.0) * upTo, ey = a.1 + (b.1 - a.1) * upTo
         let vx = ex - a.0, vy = ey - a.1, length = vx * vx + vy * vy
         let t = length > 0 ? min(1, max(0, ((px - a.0) * vx + (py - a.1) * vy) / length)) : 0
@@ -183,7 +185,7 @@ extension Pill {
     private static func easeOut(_ t: Double) -> Double { bezier(0, 0, 0.58, 1, t) }
 
     /// The close button's ✕, 7 pt across.
-    private func cross(x: Double, y: Double) {
+    func cross(x: Double, y: Double) {
         let s = scale, cx = x * s, cy = y * s, arm = 3.5 * s, half = 0.8 * s
         paint(x - 5, y - 5, 10, 10, rgb: Pill.white) { px, py in
             let d = min(Self.segment(px, py, (cx - arm, cy - arm), (cx + arm, cy + arm), upTo: 1),
@@ -193,7 +195,7 @@ extension Pill {
     }
 
     /// SF Symbols' "terminal": a rounded window with a prompt in it, 13 by 11 pt.
-    private func terminalGlyph(x: Double, y: Double) {
+    func terminalGlyph(x: Double, y: Double) {
         roundRect(x + 0.5, y - 5, 12, 10, radius: 2.5, fill: nil, stroke: (Pill.white, 1))
         let s = scale, half = 0.65 * s
         let a = ((x + 3.5) * s, (y - 2.2) * s), b = ((x + 5.8) * s, y * s), c = ((x + 3.5) * s, (y + 2.2) * s)

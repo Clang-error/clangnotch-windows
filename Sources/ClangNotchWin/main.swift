@@ -28,6 +28,8 @@ var peekFoldAt: Date?
 /// A finish whose session is in front shows Done in the wings for 3 s instead of the dropdown.
 var doneFlashAt: Date?
 var handledDone: Foundation.UUID?
+/// A Done that came while a request held the dropdown: it comes down after, if still fresh.
+var pendingDone: DoneNotice?
 func track(now: Date) {
     var cursor = POINT()
     GetCursorPos(&cursor)
@@ -35,8 +37,8 @@ func track(now: Date) {
     var box = pill.hitBox
     let over = PtInRect(&box, cursor)
     pill.hovered = over
-    // Reading the dropdown holds it; leaving it folds it 1.5 s later.
-    if pill.peekDown {
+    // Reading the 완료 드롭다운 holds it; leaving it folds it 1.5 s later. A request stays till answered.
+    if pill.peekDown, case .done = pill.peek {
         if over { peekFoldAt = nil } else if peekFoldAt == nil { peekFoldAt = now.addingTimeInterval(1.5) }
         if let at = peekFoldAt, now >= at { pill.fold(); peekFoldAt = nil }
     }
@@ -74,6 +76,8 @@ struct LabelPace {
 var labelPace = LabelPace()
 
 let claude = ClaudeWatcher()
+let hookServer = HookServer()
+let permissions = PermissionQueue()
 
 /// The facts the shared wing layout reads, gathered as the Mac's `closedWingInput` gathers them.
 func wingInput(_ watcher: ClaudeWatcher, now: Date) -> ClosedWingInput {
@@ -166,9 +170,45 @@ func finished(_ turn: CompletedTurn, now: Date) {
     let inApp = entrypoint == .desktop || entrypoint == .vscode
     let title = window == nil ? L("확인", "OK") : inApp ? L("GUI 열기", "Open app") : L("터미널 열기", "Open terminal")
     let notice = DoneNotice(turn: turn, label: claude.label(for: turn.sessionId), window: window, buttonTitle: title, at: now)
-    pill.drop(notice)
-    peekFoldAt = now.addingTimeInterval(5.5)
+    if permissions.first != nil {
+        pendingDone = notice
+    } else {
+        dropDone(notice, now: now)
+    }
     trace?.write(Data("\(ISO8601DateFormatter().string(from: now)) peek \(notice.label.title ?? "-") | \(notice.label.folder) | \(turn.headline ?? "-") | window \(window != nil) | \(title)\n".utf8))
+}
+
+func dropDone(_ notice: DoneNotice, now: Date) {
+    pill.drop(.done(notice), now: now)
+    peekFoldAt = now.addingTimeInterval(5.5)
+}
+
+if !demo {
+    hookServer.start()
+    do { try ClaudeHooks.install() } catch {
+        trace?.write(Data("hook install failed: \(error)\n".utf8))
+    }
+}
+
+/// The 권한 드롭다운 for the oldest request; when the last one goes, a Done that waited or the fold.
+/// The open notch shows none: they come down once it closes.
+func updateDropdown(now: Date) {
+    pill.permissionCount = permissions.items.count
+    guard !pill.isOpen else { return }
+    if let first = permissions.first {
+        if pill.peekDown, case .permission(let shown) = pill.peek, shown.id == first.id { return }
+        if pill.peekDown, case .done(let notice) = pill.peek { pendingDone = notice }
+        pill.drop(.permission(first), now: now)
+        peekFoldAt = nil
+    } else if pill.peekDown, case .permission = pill.peek {
+        if let pending = pendingDone, now.timeIntervalSince(pending.at) < 60 {
+            dropDone(DoneNotice(turn: pending.turn, label: pending.label, window: pending.window,
+                                buttonTitle: pending.buttonTitle, at: now), now: now)
+        } else {
+            pill.fold()
+        }
+        pendingDone = nil
+    }
 }
 
 let launched = Date()
@@ -188,14 +228,31 @@ while true {
         if pill.peekDown {
             var cursor = POINT()
             GetCursorPos(&cursor)
-            switch pill.peekHit(at: cursor) {
-            case .close:
-                pill.fold()
-            case .button:
-                // Fold first, as the Mac does, then the session's window comes forward.
-                let window = pill.peek?.window
-                pill.fold()
-                if let window { SessionWindow.focus(window) }
+            let hit = pill.dropdownHit(at: cursor)
+            switch pill.peek {
+            case .done(let notice):
+                if hit == .close { pill.fold() }
+                if hit == .open {
+                    // Fold first, as the Mac does, then the session's window comes forward.
+                    pill.fold()
+                    if let window = notice.window { SessionWindow.focus(window) }
+                }
+            case .permission(let notice):
+                switch hit {
+                case .close:
+                    permissions.decide(notice.id, .terminal)
+                case .terminal:
+                    // Claude's own prompt is where the answer goes now.
+                    permissions.decide(notice.id, .terminal)
+                    if let window = SessionWindow.find(session: notice.sessionId) { SessionWindow.focus(window) }
+                case .deny, .allow:
+                    // A click meant for the request before this one can land here just after it.
+                    guard now.timeIntervalSince(pill.peekShownAt) >= 0.5 else { break }
+                    permissions.decide(notice.id, hit == .allow ? .allow : .deny)
+                default:
+                    break
+                }
+                updateDropdown(now: now)
             case nil:
                 break
             }
@@ -212,6 +269,9 @@ while true {
         pill.followDpi()
         if !demo {
             claude.poll(now: now)
+            for held in hookServer.take() { permissions.receive(held, now: now) }
+            permissions.poll(now: now) { claude.toolLanded(in: $0.sessionId, tool: $0.toolName, since: $0.receivedAt) }
+            updateDropdown(now: now)
             if let done = claude.lastDone, done.turn.id != handledDone {
                 handledDone = done.turn.id
                 finished(done.turn, now: now)
