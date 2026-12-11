@@ -110,7 +110,7 @@ final class Pill {
         case question(QuestionNotice)
     }
 
-    enum DropdownHit: Equatable { case close, open, terminal, deny, allow, option(Int), back, next }
+    enum DropdownHit: Equatable { case close, open, terminal, deny, allow, option(Int), custom, back, next }
 
     /// A request waits on this dropdown: it stays down until answered.
     var holdsRequest: Bool {

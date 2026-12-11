@@ -22,6 +22,11 @@ final class QuestionNotice {
     var answerable = true
     /// The asking call's id, for a Codex question.
     var requestId = ""
+    /// Typed answers, per question; picked as `custom`.
+    var customText: [Int: String] = [:]
+    /// The question whose 직접 입력 row has the keyboard.
+    var editing: Int?
+    static let custom = -1
 
     init(sessionId: String, label: SessionLabel, questions: [AgentInputQuestion], input: [String: Any], receivedAt: Date) {
         self.sessionId = sessionId
@@ -33,11 +38,16 @@ final class QuestionNotice {
 
     var canSend: Bool { questions.indices.allSatisfy { picks[$0]?.isEmpty == false } }
 
+    /// 직접 입력, as the Mac offers it: Claude's questions only.
+    var allowsCustom: Bool { agent == .claude && answerable }
+
     /// Each question's text to its label, or to a list of labels for a multi-select one.
     var answers: [String: Any] {
         var answers: [String: Any] = [:]
         for (index, question) in questions.enumerated() {
-            let labels = (picks[index] ?? []).sorted().map { question.options[$0].label }
+            // The typed answer last, after the options picked with it.
+            let labels = (picks[index] ?? []).sorted { $0 == Self.custom ? false : $1 == Self.custom ? true : $0 < $1 }
+                .map { $0 == Self.custom ? customText[index] ?? "" : question.options[$0].label }
             answers[question.question] = question.multiSelect ? labels : labels.first
         }
         return answers

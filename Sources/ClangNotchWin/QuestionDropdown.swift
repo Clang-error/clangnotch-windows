@@ -3,8 +3,8 @@ import WinSDK
 
 /// The Mac's 질문 드롭다운 (`QuestionOptionsView` under `questionHeader`), as wide as the open
 /// notch: 질문 beside the notch, the session named as the 완료 드롭다운 names it, then one question
-/// at a time with its options; a single pick goes on by itself, a multi-select one with 다음 or 보내기. Typing an
-/// answer of one's own stays in Claude's picker. A Codex app question is answered the same way when 노치에서
+/// at a time with its options; a single pick goes on by itself, a multi-select one with 다음 or 보내기. A Claude
+/// question ends with 직접 입력, an answer typed in the row (`AnswerField`). A Codex app question is answered the same way when 노치에서
 /// 답하기 is on; otherwise it is only shown, as the Mac shows one it can't answer: every question with its
 /// options as a list, and the way to Codex.
 extension Pill {
@@ -29,6 +29,8 @@ extension Pill {
     private static let labelLine = 17.0
     private static let descriptionLine = 15.0
     private static let footerHeight = 28.0
+    /// 직접 입력's row: one line, as an option without a description.
+    private static let customHeight = 16 + labelLine
 
     struct QuestionLayout {
         var question: [String]
@@ -66,9 +68,10 @@ extension Pill {
             + (option.description.isEmpty ? 0 : 2 + Double(option.description.count) * descriptionLine)
     }
 
-    private func blockHeight(_ question: AgentInputQuestion, _ layout: QuestionLayout) -> Double {
+    private func blockHeight(_ question: AgentInputQuestion, _ layout: QuestionLayout, custom: Bool) -> Double {
         (question.multiSelect ? Self.groupLine + 4 : 0) + Double(layout.question.count) * Self.questionLine
             + 8 + 1 + 8 + layout.options.map(Self.optionHeight).reduce(0, +) + Double(layout.options.count - 1) * 5
+            + (custom ? 5 + Self.customHeight : 0)
     }
 
     /// A shown-only question block: its header when there are several, the question, a rule, the
@@ -89,17 +92,23 @@ extension Pill {
                 + Double(max(0, notice.questions.count - 1)) * (10 + 1 + 10)
             return min(questionTop(notice) + body + 10 + Self.footerHeight + 12, Self.openHeight(rows: Self.maxRows, limits: 0))
         }
-        let tallest = zip(notice.questions, layouts(notice)).map { blockHeight($0, $1) }.max() ?? 0
+        let tallest = zip(notice.questions, layouts(notice)).map { blockHeight($0, $1, custom: notice.allowsCustom) }.max() ?? 0
         return min(questionTop(notice) + tallest + 10 + Self.footerHeight + 12, Self.openHeight(rows: Self.maxRows, limits: 0))
     }
 
     private func footerTop(_ notice: QuestionNotice) -> Double { questionHeight(notice) - 12 - Self.footerHeight }
 
     private func optionBoxes(_ notice: QuestionNotice) -> [(x: Double, y: Double, w: Double, h: Double)] {
+        rowBoxes(notice).options
+    }
+
+    /// The options that fit, then 직접 입력, whose room is kept first so a long list can't push it out.
+    private func rowBoxes(_ notice: QuestionNotice)
+        -> (options: [(x: Double, y: Double, w: Double, h: Double)], custom: (x: Double, y: Double, w: Double, h: Double)?) {
         let question = notice.questions[notice.step], layout = layouts(notice)[notice.step]
         var y = questionTop(notice) + (question.multiSelect ? Self.groupLine + 4 : 0)
             + Double(layout.question.count) * Self.questionLine + 8 + 1 + 8
-        let limit = footerTop(notice) - 10
+        let limit = footerTop(notice) - 10 - (notice.allowsCustom ? Self.customHeight + 5 : 0)
         var boxes: [(x: Double, y: Double, w: Double, h: Double)] = []
         for option in layout.options {
             let h = Self.optionHeight(option)
@@ -107,7 +116,32 @@ extension Pill {
             boxes.append((questionLeft, y, questionRight - questionLeft, h))
             y += h + 5
         }
-        return boxes
+        guard notice.allowsCustom else { return (boxes, nil) }
+        return (boxes, (questionLeft, y, questionRight - questionLeft, Self.customHeight))
+    }
+
+    /// Where the typed text sits in 직접 입력's row: after the mark, before ↩ 보내기.
+    private func customTextBox(_ box: (x: Double, y: Double, w: Double, h: Double)) -> (x: Double, y: Double, w: Double, h: Double) {
+        let left = box.x + 12 + 12 + 8, hint = Double(WinText.width(Self.sendHint, .ui(nil), size: 11))
+        return (left, box.y + 2, box.x + box.w - 12 - hint - 8 - left, box.h - 4)
+    }
+
+    private static var sendHint: String { L("↩ 보내기", "↩ Send") }
+
+    /// The row's fill over the black body, for the text box to match.
+    func customFieldColor(_ notice: QuestionNotice) -> (UInt8, UInt8, UInt8) {
+        guard notice.picks[notice.step]?.contains(QuestionNotice.custom) == true else { return (15, 15, 15) }
+        let color = Self.pick(notice)
+        return (UInt8(color.0 * 0.2), UInt8(color.1 * 0.2), UInt8(color.2 * 0.2))
+    }
+
+    /// The text box's place on screen, in pixels, while the row is being typed in.
+    func customFieldFrame(_ notice: QuestionNotice) -> RECT? {
+        guard let row = rowBoxes(notice).custom else { return nil }
+        let box = customTextBox(row)
+        return RECT(left: Int32(windowLeft) + Int32((box.x * scale).rounded()), top: Int32((box.y * scale).rounded()),
+                    right: Int32(windowLeft) + Int32(((box.x + box.w) * scale).rounded()),
+                    bottom: Int32(((box.y + box.h) * scale).rounded()))
     }
 
     private func backBox(_ notice: QuestionNotice) -> (x: Double, y: Double, w: Double, h: Double)? {
@@ -143,7 +177,9 @@ extension Pill {
         guard notice.answerable else { return nil }
         if let next = nextBox(notice, before: go), Self.inside(next, x, y), nextReady(notice) { return .next }
         if let back = backBox(notice), Self.inside(back, x, y) { return .back }
-        for (index, box) in optionBoxes(notice).enumerated() where Self.inside(box, x, y) { return .option(index) }
+        let rows = rowBoxes(notice)
+        for (index, box) in rows.options.enumerated() where Self.inside(box, x, y) { return .option(index) }
+        if let custom = rows.custom, Self.inside(custom, x, y) { return .custom }
         return nil
     }
 
@@ -202,9 +238,16 @@ extension Pill {
 
         // The options, each a row with its circle or box.
         let picked = notice.picks[notice.step] ?? []
-        for (index, box) in optionBoxes(notice).enumerated() {
+        let rows = rowBoxes(notice)
+        for (index, box) in rows.options.enumerated() {
             popIn(.rise, age: age, delay: Double(min(index, 6)) * 0.035, alpha: alpha, box: (box.x - 2, box.y - 2, box.w + 4, box.h + 4)) {
                 drawOption(index, in: box, question: question, layout: layout, picked: picked.contains(index), color: Self.pick(notice))
+            }
+        }
+        if let box = rows.custom {
+            popIn(.rise, age: age, delay: Double(min(rows.options.count, 6)) * 0.035, alpha: alpha,
+                  box: (box.x - 2, box.y - 2, box.w + 4, box.h + 4)) {
+                drawCustom(notice, in: box, multiSelect: question.multiSelect, picked: picked.contains(QuestionNotice.custom))
             }
         }
 
@@ -216,7 +259,8 @@ extension Pill {
                       stroke: (Pill.white, 0.22))
             chevron(x: back.x + 10, y: mid)
             text(L("이전", "Back"), .ui(.semibold), size: 12, x: back.x + 10 + 9 + 4, clip: back.w, y: mid, rgb: Pill.white, alpha: 0.75)
-        } else {
+        } else if !notice.allowsCustom {
+            // With 직접 입력 there are no other answers to give elsewhere.
             let name = notice.agent == .codex ? "Codex" : "Claude"
             text(L("다른 답은 \(name)에서", "Other answers in \(name)"), .ui(nil), size: 11.5, x: questionLeft, clip: width / 2, y: mid,
                  rgb: Pill.white, alpha: 0.4)
@@ -307,6 +351,47 @@ extension Pill {
             text(description, .ui(nil), size: 12, x: textX, clip: clip, y: line, rgb: Pill.white, alpha: 0.5)
             line += Self.descriptionLine
         }
+    }
+
+    /// 직접 입력: a pencil, or the pick's mark, then the typed text or the placeholder. While typed in,
+    /// the text box lies over the text and ↩ 보내기 says how to send.
+    private func drawCustom(_ notice: QuestionNotice, in box: (x: Double, y: Double, w: Double, h: Double),
+                            multiSelect: Bool, picked on: Bool) {
+        let color = Self.pick(notice), editing = notice.editing == notice.step
+        roundRect(box.x, box.y, box.w, box.h, radius: 10,
+                  fill: on ? (color, 0.2) : (Pill.white, hovering(box) && !editing ? 0.1 : 0.06),
+                  stroke: on || editing ? (color, 0.7) : nil)
+        let mid = box.y + box.h / 2
+        if on {
+            mark(x: box.x + 12, y: mid, multiSelect: multiSelect, picked: true, color: color)
+        } else {
+            pencil(x: box.x + 12, y: mid)
+        }
+        let field = customTextBox(box)
+        if editing {
+            let hint = Self.sendHint, w = Double(WinText.width(hint, .ui(nil), size: 11))
+            text(hint, .ui(nil), size: 11, x: box.x + box.w - 12 - w, clip: w + 2, y: mid, rgb: Pill.white, alpha: 0.35)
+        } else {
+            let typed = notice.customText[notice.step] ?? ""
+            text(typed.isEmpty ? L("직접 입력…", "Type an answer…") : typed, .ui(.medium), size: 13, x: field.x,
+                 clip: box.x + box.w - 12 - field.x, y: mid, rgb: Pill.white, alpha: typed.isEmpty ? 0.5 : 1)
+        }
+    }
+
+    /// SF Symbols' pencil at 12 pt: a slanted body and its point.
+    private func pencil(x: Double, y: Double) {
+        let s = scale, tip = ((x + 1.5) * s, (y + 5) * s), end = ((x + 10.5) * s, (y - 4) * s)
+        let shown = opacity
+        opacity = shown * 0.4
+        paint(x, y - 6, 13, 12, rgb: Pill.white) { px, py in
+            let d = Pill.segment(px, py, end, tip, upTo: 1)
+            // Narrowing over the last fifth to the point.
+            let along = min(max(((px - end.0) * (tip.0 - end.0) + (py - end.1) * (tip.1 - end.1))
+                / ((tip.0 - end.0) * (tip.0 - end.0) + (tip.1 - end.1) * (tip.1 - end.1)), 0), 1)
+            let half = 1.5 * s * (along > 0.8 ? (1 - along) / 0.2 : 1)
+            return min(max(half - d + 0.5, 0), 1)
+        }
+        opacity = shown
     }
 
     /// SF Symbols' circle and checkmark.circle.fill, or square and checkmark.square.fill, at 12 pt.

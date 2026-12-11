@@ -344,6 +344,61 @@ func answer(_ notice: QuestionNotice) {
     }
 }
 
+/// The question whose 직접 입력 row has the keyboard.
+var typingIn: QuestionNotice?
+
+func startTyping(_ notice: QuestionNotice) {
+    guard notice.editing != notice.step, let frame = pill.customFieldFrame(notice), let hwnd = pill.hwnd else { return }
+    if typingIn !== notice { stopTyping() }
+    notice.editing = notice.step
+    typingIn = notice
+    AnswerField.shared.show(owner: hwnd, frame: frame, text: notice.customText[notice.step] ?? "",
+                            sizePx: Int((13 * pill.scale).rounded()), rgb: pill.customFieldColor(notice))
+}
+
+/// The keyboard goes back; what was typed stays in the row. A typed answer emptied is no longer picked.
+func stopTyping() {
+    defer { AnswerField.shared.hide(); typingIn = nil }
+    guard let notice = typingIn, let step = notice.editing else { return }
+    notice.editing = nil
+    let text = AnswerField.shared.text
+    notice.customText[step] = text
+    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        notice.picks[step]?.remove(QuestionNotice.custom)
+    }
+}
+
+/// Enter picks the typed answer as an option click would; an empty one does nothing.
+func commitTyping(now: Date) {
+    guard let notice = typingIn, let step = notice.editing else { return }
+    let text = AnswerField.shared.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return }
+    stopTyping()
+    notice.customText[step] = text
+    if notice.questions[step].multiSelect {
+        notice.picks[step, default: []].insert(QuestionNotice.custom)
+    } else {
+        notice.picks[step] = [QuestionNotice.custom]
+        notice.advanceAt = now.addingTimeInterval(0.35)
+    }
+}
+
+/// The text box follows its row, and goes with the question: answered, folded, replaced or hidden.
+func followTyping(now: Date) {
+    guard let notice = typingIn else { return }
+    guard pill.peekDown, !pill.hidden, case .question(let shown) = pill.peek, shown === notice,
+          notice.editing == notice.step, let frame = pill.customFieldFrame(notice) else {
+        stopTyping()
+        return
+    }
+    AnswerField.shared.place(frame)
+    switch AnswerField.shared.takeEvent() {
+    case .commit?: commitTyping(now: now)
+    case .cancel?, .leave?: stopTyping()
+    case nil: break
+    }
+}
+
 func followCodexQuestion(now: Date) {
     guard settings[.codex], let (id, request) = codex.question, !request.questions.isEmpty,
           !dismissedCodexQuestions.contains(request.id) else {
@@ -442,6 +497,7 @@ while true {
                 }
                 updateDropdown(now: now)
             case .question(let notice):
+                if hit != .custom { stopTyping() }
                 switch hit {
                 case .close:
                     questions.release(notice)
@@ -455,6 +511,9 @@ while true {
                     notice.advanceAt = nil
                 case .next:
                     if notice.step < notice.questions.count - 1 { notice.step += 1 } else { answer(notice) }
+                case .custom:
+                    guard now.timeIntervalSince(pill.peekShownAt) >= 0.5, notice.advanceAt == nil else { break }
+                    startTyping(notice)
                 case .option(let index):
                     // A click meant for the dropdown before this one, or a second one while a pick shows.
                     guard now.timeIntervalSince(pill.peekShownAt) >= 0.5, notice.advanceAt == nil else { break }
@@ -489,6 +548,7 @@ while true {
             }
         }
     }
+    followTyping(now: now)
     if trayClicked {
         trayClicked = false
         var lines = [L("세션 \(pill.sessions.count)개", "\(pill.sessions.count) sessions")]
