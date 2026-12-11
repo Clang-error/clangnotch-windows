@@ -141,7 +141,8 @@ final class ClaudeWatcher {
         var recent: [String: URL] = [:]
         for project in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
             let files = (try? fm.contentsOfDirectory(at: project, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-            for file in files where file.pathExtension == "jsonl" {
+            for listed in files where listed.pathExtension == "jsonl" {
+                let file = Self.reachable(listed)
                 guard let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                       now.timeIntervalSince(modified) < Self.listedFor else { continue }
                 recent[file.deletingPathExtension().lastPathComponent] = file
@@ -151,6 +152,14 @@ final class ClaudeWatcher {
         for (id, session) in sessions where recent[id] == nil && !session.state.isActive {
             sessions[id] = nil
         }
+    }
+
+    /// A path past Windows' 260 characters (the Claude app's scratch folders make them) is listed,
+    /// but Foundation can open it and read its dates only with the `\\?\` prefix.
+    private static func reachable(_ file: URL) -> URL {
+        let path = file.path.replacingOccurrences(of: "/", with: "\\")
+        guard path.count >= 248 else { return file }
+        return URL(fileURLWithPath: #"\\?\"# + path)
     }
 
     /// The transcript's last lines are read back as history, then the tail carries on from its end.

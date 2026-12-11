@@ -61,6 +61,9 @@ final class ClaudeUsage {
     private let lock = NSLock()
     private var landed: (body: Data?, status: Int, retryAfter: String?)?
     private var asking = false
+    /// When the last look found no sign-in: it is looked for again a minute later, not at the
+    /// next ask, so signing in to Claude Code shows the limits soon.
+    private var noTokenAt: Date?
 
     init() {
         saved = (try? Data(contentsOf: Self.stateFile)).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } ?? Saved()
@@ -107,6 +110,7 @@ final class ClaudeUsage {
 
     /// A spent window can't move before it resets, and a 429 holds every ask till its wait ends.
     private func nextAsk(now: Date) -> Date {
+        if let noTokenAt { return noTokenAt.addingTimeInterval(60) }
         if let until = saved.rateLimitedUntil, until > now { return until.addingTimeInterval(1) }
         let spent = [data?.fiveHour, data?.sevenDay].compactMap { $0 }.filter { $0.percentage >= 100 }.compactMap(\.resetsAt).max()
         if let spent, spent > now { return spent.addingTimeInterval(60) }
@@ -116,11 +120,10 @@ final class ClaudeUsage {
     private func ask(now: Date) {
         guard let token = Self.token(now: now) else {
             failed = true
-            // Not asked, so no wait: polling again later costs nothing.
-            saved.lastRequest = now
-            save()
+            noTokenAt = now
             return
         }
+        noTokenAt = nil
         asking = true
         saved.lastRequest = now
         save()
@@ -168,6 +171,14 @@ final class ClaudeUsage {
     }
 
     /// The access token while it is good; nil without a login or once it has expired.
+    /// Claude Code's own sign-in is there. The Claude app's sign-in isn't kept in this file:
+    /// with only the app, there is nothing to ask with.
+    static var signedIn: Bool {
+        guard let file = try? Data(contentsOf: credentials),
+              let top = try? JSONSerialization.jsonObject(with: file) as? [String: Any] else { return false }
+        return (top["claudeAiOauth"] as? [String: Any])?["accessToken"] as? String != nil
+    }
+
     private static func token(now: Date) -> String? {
         guard let file = try? Data(contentsOf: credentials),
               let top = try? JSONSerialization.jsonObject(with: file) as? [String: Any],

@@ -302,7 +302,7 @@ func accountStatus(_ agent: ClosedWingAgent) -> String {
     switch agent {
     case .claude:
         (on, count, what) = (settings[.claude], claude.rows.count, L("계정", "account"))
-        found = FileManager.default.fileExists(atPath: home.appendingPathComponent(".claude/.credentials.json").path)
+        found = ClaudeUsage.signedIn
     case .codex:
         (on, count, what) = (settings[.codex], codex.rows.count, L("계정", "account"))
         found = FileManager.default.fileExists(atPath: home.appendingPathComponent(".codex/auth.json").path)
