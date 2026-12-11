@@ -2,7 +2,7 @@ import Foundation
 import WinSDK
 
 /// The Mac's `HookHTTPServer` on Windows: plain HTTP on a Unix socket (Windows 10 1803 and on),
-/// read by the shared `HookRequestReader`. The socket sits in the user's own app data folder, so
+/// read by the shared `HookRequestReader`. The socket sits in the user's own profile folder, so
 /// only this user can reach it. Requests are taken on background threads and handed to the main
 /// loop through `take()`; a held one (`/permission-hook`) is answered from there with `reply`.
 /// `/gemini-hook` and `/claude-hook` posts are answered at once and their bodies handed over by
@@ -10,7 +10,10 @@ import WinSDK
 final class HookServer {
     /// `%LOCALAPPDATA%\ClangNotch`, the app's own folder.
     static let folder = (ProcessInfo.processInfo.environment["LOCALAPPDATA"] ?? NSTemporaryDirectory()) + "\\ClangNotch"
-    static let path = folder + "\\hook.sock"
+    /// `%USERPROFILE%\.clangnotch\hook.sock`, outside AppData: a packaged app (the Claude desktop
+    /// app) sees AppData through a layer of its own, and a Unix socket in it can't be reached from there.
+    static let path = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".clangnotch")
+        .appendingPathComponent("hook.sock").path.replacingOccurrences(of: "/", with: "\\")
 
     final class Held {
         let route: HookHTTP.Route
