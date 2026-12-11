@@ -312,6 +312,11 @@ final class SettingsWindow {
                                    "Shows Codex's limits in the usage card, read from its session logs. No sign-in needed."),
                         kind: .toggle(.codexUsage), needs: .codex),
                 ]),
+                Section(header: L("노치에서 답하기", "Answering from the notch"), rows: [
+                    Row(title: L("Codex 질문에 노치에서 답하기", "Answer Codex questions from the notch"),
+                        caption: L("Codex 앱에서 질문 시 노치에서 답변 가능.", "Answer questions from the Codex app in the notch."),
+                        kind: .toggle(.codexAnswers), needs: .codex),
+                ]),
             ]
         case .gemini:
             return [

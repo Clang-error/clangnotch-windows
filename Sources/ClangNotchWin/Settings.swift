@@ -4,14 +4,14 @@ import Foundation
 /// `%LOCALAPPDATA%\ClangNotch\settings.json`; "로그인 시 실행" lives in the registry (`LoginItem`).
 enum Setting: String, CaseIterable {
     case claude, claudeUsage, claudeHooks
-    case codex, codexUsage
+    case codex, codexUsage, codexAnswers
     case gemini, geminiUsage
     case keepInFullScreen
     case allowFlagged, allowUnread
 
     var defaultValue: Bool {
         switch self {
-        case .keepInFullScreen, .allowFlagged, .allowUnread: return false
+        case .keepInFullScreen, .allowFlagged, .allowUnread, .codexAnswers: return false
         default: return true
         }
     }

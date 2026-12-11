@@ -19,6 +19,8 @@ final class CodexWatcher {
     private let root = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".codex").appendingPathComponent("sessions")
     private var sessions: [String: Watched] = [:]
+    /// Questions answered from the notch: no answer line reaches the rollout that way.
+    private var dismissed: Set<String> = []
     private var activity: [URL: CodexScan.Activity] = [:]
     private var lastScan = Date.distantPast
     private var scanning = false
@@ -41,7 +43,14 @@ final class CodexWatcher {
         if !scanning, now.timeIntervalSince(lastScan) >= Self.scanEvery { startScan(now: now) }
         for id in Array(sessions.keys) { readNew(id, now: now) }
         settle(now: now)
+        let pending = Set(sessions.values.compactMap { $0.state.pendingInputRequest?.id })
+        askedAt = askedAt.filter { pending.contains($0.key) }
+        for id in pending where askedAt[id] == nil { askedAt[id] = now }
     }
+
+    /// When each open question was first seen: a thread that keeps sleeping on its question
+    /// mustn't take the 질문 드롭다운 from one asked after it.
+    private var askedAt: [String: Date] = [:]
 
     /// The session the pill speaks for: the one at work that was written last.
     var current: CodexState? {
@@ -85,11 +94,21 @@ final class CodexWatcher {
     /// The question waiting on an answer, the one asked last, for the 질문 드롭다운.
     var question: (sessionId: String, request: CodexInputRequest)? {
         sessions.compactMap { id, watched in
-            watched.state.pendingInputRequest.map { (id, $0, watched.state.lastUpdateTime ?? .distantPast) }
+            watched.state.pendingInputRequest.map { (id, $0, askedAt[$0.id] ?? .distantPast) }
         }
         .max { $0.2 < $1.2 }
         .map { ($0.0, $0.1) }
     }
+
+    /// Answered from the notch: the question is done here, as the Mac's `dismissInputRequest`.
+    func dismiss(requestId: String) {
+        dismissed.insert(requestId)
+        for (id, watched) in sessions where watched.state.pendingInputRequest?.id == requestId {
+            sessions[id]?.state.pendingInputRequest = nil
+        }
+    }
+
+    func state(of id: String) -> CodexState? { sessions[id]?.state }
 
     /// The Codex app or VS Code, not a terminal.
     func isApp(_ id: String) -> Bool { sessions[id].map { Self.app($0.session) != "Terminal" } ?? false }
@@ -199,7 +218,7 @@ final class CodexWatcher {
 
     private func read(_ record: CodexRecord, into watched: inout Watched, now: Date, replaying: Bool) {
         guard let effects = watched.reader.read(record, into: &watched.state, CodexTurnReader.Context(
-            session: watched.session.id, now: now, replaying: replaying, remote: false, dismissed: [])) else { return }
+            session: watched.session.id, now: now, replaying: replaying, remote: false, dismissed: dismissed)) else { return }
         for effect in effects {
             switch effect {
             case .finished(let turn), .held(let turn): if !replaying { lastDone = turn }

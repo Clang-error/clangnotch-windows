@@ -4,8 +4,9 @@ import WinSDK
 /// The Mac's 질문 드롭다운 (`QuestionOptionsView` under `questionHeader`), as wide as the open
 /// notch: 질문 beside the notch, the session named as the 완료 드롭다운 names it, then one question
 /// at a time with its options; a single pick goes on by itself, a multi-select one with 다음 or 보내기. Typing an
-/// answer of one's own stays in Claude's picker. A Codex question is only shown, as the Mac shows one it can't
-/// answer: every question with its options as a list, and the way to Codex.
+/// answer of one's own stays in Claude's picker. A Codex app question is answered the same way when 노치에서
+/// 답하기 is on; otherwise it is only shown, as the Mac shows one it can't answer: every question with its
+/// options as a list, and the way to Codex.
 extension Pill {
     private static let orange = (255.0, 149.0, 0.0)
     private static let claude = (230.0, 102.0, 25.0)
@@ -14,6 +15,11 @@ extension Pill {
 
     private static func accent(_ notice: QuestionNotice) -> (Double, Double, Double) {
         notice.agent == .codex ? codex : claude
+    }
+
+    /// The picks' colour: the Mac's orange for Claude, the Codex blue for Codex.
+    private static func pick(_ notice: QuestionNotice) -> (Double, Double, Double) {
+        notice.agent == .codex ? codex : orange
     }
     private static let sessionTop = 32.0 + 8
     private static let sessionLine = 20.0
@@ -184,7 +190,7 @@ extension Pill {
         var y = questionTop(notice)
         if question.multiSelect {
             text(L("\(question.header) (복수 선택)", "\(question.header) (multiple choice)"), .ui(.semibold), size: 10.5,
-                 x: questionLeft, clip: width, y: y + Self.groupLine / 2, rgb: Self.orange, alpha: 1)
+                 x: questionLeft, clip: width, y: y + Self.groupLine / 2, rgb: Self.pick(notice), alpha: 1)
             y += Self.groupLine + 4
         }
         for line in layout.question {
@@ -198,7 +204,7 @@ extension Pill {
         let picked = notice.picks[notice.step] ?? []
         for (index, box) in optionBoxes(notice).enumerated() {
             popIn(.rise, age: age, delay: Double(min(index, 6)) * 0.035, alpha: alpha, box: (box.x - 2, box.y - 2, box.w + 4, box.h + 4)) {
-                drawOption(index, in: box, question: question, layout: layout, picked: picked.contains(index))
+                drawOption(index, in: box, question: question, layout: layout, picked: picked.contains(index), color: Self.pick(notice))
             }
         }
 
@@ -211,13 +217,14 @@ extension Pill {
             chevron(x: back.x + 10, y: mid)
             text(L("이전", "Back"), .ui(.semibold), size: 12, x: back.x + 10 + 9 + 4, clip: back.w, y: mid, rgb: Pill.white, alpha: 0.75)
         } else {
-            text(L("다른 답은 Claude에서", "Other answers in Claude"), .ui(nil), size: 11.5, x: questionLeft, clip: width / 2, y: mid,
+            let name = notice.agent == .codex ? "Codex" : "Claude"
+            text(L("다른 답은 \(name)에서", "Other answers in \(name)"), .ui(nil), size: 11.5, x: questionLeft, clip: width / 2, y: mid,
                  rgb: Pill.white, alpha: 0.4)
         }
         let go = goBox(notice, title: goTitle)
         if let next = nextBox(notice, before: go) {
             let ready = nextReady(notice)
-            roundRect(next.x, next.y, next.w, next.h, radius: 10, fill: ready ? (Self.orange, 1) : (Pill.white, 0.08), stroke: nil)
+            roundRect(next.x, next.y, next.w, next.h, radius: 10, fill: ready ? (Self.pick(notice), 1) : (Pill.white, 0.08), stroke: nil)
             let title = nextTitle(notice), w = Double(WinText.width(title, .ui(.semibold), size: 12))
             text(title, .ui(.semibold), size: 12, x: next.x + (next.w - w) / 2, clip: w + 2, y: mid,
                  rgb: ready ? (0, 0, 0) : Pill.white, alpha: ready ? 1 : 0.4)
@@ -282,14 +289,14 @@ extension Pill {
 
     /// One option: its row, its circle or box, the label and the description.
     private func drawOption(_ index: Int, in box: (x: Double, y: Double, w: Double, h: Double), question: AgentInputQuestion,
-                            layout: QuestionLayout, picked on: Bool) {
+                            layout: QuestionLayout, picked on: Bool, color: (Double, Double, Double)) {
         let over = hovering(box)
         roundRect(box.x, box.y, box.w, box.h, radius: 10,
-                  fill: on ? (Self.orange, 0.2) : (Pill.white, over ? 0.1 : 0.06),
-                  stroke: on ? (Self.orange, 0.7) : nil)
+                  fill: on ? (color, 0.2) : (Pill.white, over ? 0.1 : 0.06),
+                  stroke: on ? (color, 0.7) : nil)
         let option = layout.options[index]
         var line = box.y + 8 + Self.labelLine / 2
-        mark(x: box.x + 12, y: line, multiSelect: question.multiSelect, picked: on)
+        mark(x: box.x + 12, y: line, multiSelect: question.multiSelect, picked: on, color: color)
         let textX = box.x + 12 + 12 + 8, clip = box.x + box.w - 12 - textX
         for label in option.label {
             text(label, .ui(.medium), size: 13, x: textX, clip: clip, y: line, rgb: Pill.white, alpha: 1)
@@ -303,9 +310,9 @@ extension Pill {
     }
 
     /// SF Symbols' circle and checkmark.circle.fill, or square and checkmark.square.fill, at 12 pt.
-    private func mark(x: Double, y: Double, multiSelect: Bool, picked: Bool) {
+    private func mark(x: Double, y: Double, multiSelect: Bool, picked: Bool, color: (Double, Double, Double)) {
         let s = scale, cx = (x + 6) * s, cy = y * s, half = 5.5 * s
-        let rgb = picked ? Self.orange : Pill.white
+        let rgb = picked ? color : Pill.white
         let tick = [(cx - 2.6 * s, cy + 0.1 * s), (cx - 0.7 * s, cy + 2.1 * s), (cx + 2.8 * s, cy - 2.2 * s)]
         let shown = opacity
         if !picked { opacity = shown * 0.4 }

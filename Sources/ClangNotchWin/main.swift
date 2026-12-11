@@ -279,6 +279,9 @@ func hooksFollowSettings() {
     do { try settings[.gemini] ? gemini.installHooks() : gemini.removeHooks() } catch {
         trace?.write(Data("gemini hook update failed: \(error)\n".utf8))
     }
+    do { try CodexAnswerHook.sync(enabled: settings[.codex] && settings[.codexAnswers]) } catch {
+        trace?.write(Data("codex hook update failed: \(error)\n".utf8))
+    }
 }
 
 func accountStatus(_ agent: ClosedWingAgent) -> String {
@@ -303,8 +306,8 @@ func accountStatus(_ agent: ClosedWingAgent) -> String {
 SettingsWindow.shared.status = accountStatus
 SettingsWindow.shared.changed = { setting in
     switch setting {
-    case .claude, .claudeHooks, .gemini: if !demo { hooksFollowSettings() }
-    case .keepInFullScreen, .claudeUsage, .codex, .codexUsage, .geminiUsage, .allowFlagged, .allowUnread: break
+    case .claude, .claudeHooks, .codex, .codexAnswers, .gemini: if !demo { hooksFollowSettings() }
+    case .keepInFullScreen, .claudeUsage, .codexUsage, .geminiUsage, .allowFlagged, .allowUnread: break
     }
 }
 
@@ -312,6 +315,26 @@ SettingsWindow.shared.changed = { setting in
 var codexQuestion: QuestionNotice?
 /// Folded with ✕: it stays away; another question from Codex comes down.
 var dismissedCodexQuestions: Set<String> = []
+let codexAnswers = CodexAnswers()
+let codexSleeps = CodexSleeps()
+
+/// The picks go back: Claude's through its held hook; Codex's through the sleep its turn waits in,
+/// or its queue once the turn has ended.
+func answer(_ notice: QuestionNotice) {
+    guard notice.agent == .codex else {
+        questions.answer(notice)
+        return
+    }
+    dismissedCodexQuestions.insert(notice.requestId)
+    codexQuestion = nil
+    guard let text = CodexAnswers.reply(for: notice) else { return }
+    if codexSleeps.deliver(sessionId: notice.sessionId, requestId: notice.requestId, reply: text, codex: codex) {
+        codex.dismiss(requestId: notice.requestId)
+        trace?.write(Data("\(ISO8601DateFormatter().string(from: Date())) codex answer \(notice.requestId.prefix(13)) handed to its sleep\n".utf8))
+    } else {
+        codexAnswers.queue(text, sessionId: notice.sessionId, requestId: notice.requestId)
+    }
+}
 
 func followCodexQuestion(now: Date) {
     guard settings[.codex], let (id, request) = codex.question, !request.questions.isEmpty,
@@ -322,7 +345,9 @@ func followCodexQuestion(now: Date) {
     guard codexQuestion?.requestId != request.id else { return }
     let notice = QuestionNotice(sessionId: id, label: codex.label(for: id), questions: request.questions, input: [:], receivedAt: now)
     notice.agent = .codex
-    notice.answerable = false
+    // As the Mac: the app's questions (async), each a single pick from its options.
+    notice.answerable = settings[.codexAnswers] && request.isAsync
+        && request.questions.allSatisfy { !$0.options.isEmpty && !$0.multiSelect }
     notice.requestId = request.id
     notice.goTitle = goTitle(id)
     codexQuestion = notice
@@ -374,7 +399,7 @@ while true {
         if notice.step < notice.questions.count - 1 {
             notice.step += 1
         } else {
-            questions.answer(notice)
+            answer(notice)
             updateDropdown(now: now)
         }
     }
@@ -421,7 +446,7 @@ while true {
                     notice.step = max(0, notice.step - 1)
                     notice.advanceAt = nil
                 case .next:
-                    if notice.step < notice.questions.count - 1 { notice.step += 1 } else { questions.answer(notice) }
+                    if notice.step < notice.questions.count - 1 { notice.step += 1 } else { answer(notice) }
                 case .option(let index):
                     // A click meant for the dropdown before this one, or a second one while a pick shows.
                     guard now.timeIntervalSince(pill.peekShownAt) >= 0.5, notice.advanceAt == nil else { break }
@@ -501,6 +526,18 @@ while true {
             }
             if settings[.claude], settings[.claudeUsage] { claudeUsage.poll(now: now) }
             questions.poll(now: now) { claude.asking(in: $0) }
+            if settings[.codex], settings[.codexAnswers] {
+                codexSleeps.poll(codex: codex, now: now) { codexAnswers.queue($1, sessionId: $0, requestId: "") }
+            }
+            for result in codexAnswers.take() {
+                if result.sent {
+                    codex.dismiss(requestId: result.requestId)
+                } else if let window = SessionWindow.find(session: result.sessionId) {
+                    // Not taken: the question is answered in the app, as the Mac opens it.
+                    SessionWindow.focus(window)
+                }
+                trace?.write(Data("\(ISO8601DateFormatter().string(from: result.started)) codex answer \(result.requestId.prefix(13)) sent \(result.sent) in \(String(format: "%.1f", result.finished.timeIntervalSince(result.started)))s, seen \(String(format: "%.1f", now.timeIntervalSince(result.finished)))s later\n".utf8))
+            }
             followCodexQuestion(now: now)
             permissions.poll(now: now) { claude.toolLanded(in: $0.sessionId, tool: $0.toolName, since: $0.receivedAt) }
             updateDropdown(now: now)
