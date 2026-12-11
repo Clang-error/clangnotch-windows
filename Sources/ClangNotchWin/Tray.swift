@@ -9,7 +9,7 @@ final class Tray {
     static let taskbarCreated = RegisterWindowMessageW(Array("TaskbarCreated".utf16) + [0])
     private static let id: UINT = 1
 
-    enum Command: Int { case settings = 1, login, quit }
+    enum Command: Int { case settings = 1, login, quit, update }
 
     private var window: HWND?
     private var icon: HICON?
@@ -48,10 +48,11 @@ final class Tray {
         Shell_NotifyIconW(DWORD(NIM_DELETE), &data)
     }
 
-    /// The menu at the cursor; `lines` sit greyed above the choices. A pick comes to the window
+    /// The menu at the cursor; `lines` sit greyed above the choices, and `update`, a downloaded
+    /// version, adds 재시작해서 업데이트. A pick comes to the window
     /// as `WM_COMMAND` with the `Command` in its low word (Swift's `WindowsBool` drops the id
     /// `TPM_RETURNCMD` would return).
-    func menu(lines: [String], loginOn: Bool) {
+    func menu(lines: [String], update: String?, loginOn: Bool) {
         guard let window, let menu = CreatePopupMenu() else { return }
         defer { DestroyMenu(menu) }
         func append(_ flags: Int32, _ id: Int, _ title: String) {
@@ -60,6 +61,10 @@ final class Tray {
         }
         for line in lines { append(MF_STRING | MF_GRAYED, 0, line) }
         if !lines.isEmpty { AppendMenuW(menu, UINT(MF_SEPARATOR), 0, nil) }
+        if let update {
+            append(MF_STRING, Command.update.rawValue, L("재시작해서 업데이트 (\(update))", "Restart to Update (\(update))"))
+            AppendMenuW(menu, UINT(MF_SEPARATOR), 0, nil)
+        }
         append(MF_STRING, Command.settings.rawValue, L("설정…", "Settings…"))
         append(MF_STRING | (loginOn ? MF_CHECKED : MF_UNCHECKED), Command.login.rawValue, L("로그인 시 실행", "Launch at login"))
         append(MF_STRING, Command.quit.rawValue, L("종료", "Quit"))

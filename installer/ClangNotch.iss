@@ -7,8 +7,9 @@
 #ifndef Arch
   #define Arch "x64"
 #endif
+; From Sources\ClangNotchWin\AppVersion.swift, through tools\build-installer.ps1.
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #error AppVersion comes from tools\build-installer.ps1
 #endif
 #ifndef Stage
   #define Stage "..\.build-installer"
@@ -72,6 +73,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\ClangNotch.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; The app's own update runs this silently: the new copy comes back up.
+Filename: "{app}\ClangNotch.exe"; Flags: nowait skipifnotsilent
 
 ; The hooks it put in Claude Code, Codex and Antigravity go before the files do.
 [UninstallRun]

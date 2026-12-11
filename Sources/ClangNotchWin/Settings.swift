@@ -8,6 +8,7 @@ enum Setting: String, CaseIterable {
     case gemini, geminiUsage
     case keepInFullScreen, notchLiquidGlass
     case allowFlagged, allowUnread
+    case checkForUpdates
 
     var defaultValue: Bool {
         switch self {

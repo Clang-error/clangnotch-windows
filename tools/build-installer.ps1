@@ -24,6 +24,7 @@ $shipped | Copy-Item -Destination $stage
 
 $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") |
     Where-Object { Test-Path $_ } | Select-Object -First 1
-& $iscc /Q "/DStage=$((Resolve-Path $stage).Path)" "/DArch=$Arch" installer\ClangNotch.iss
+$version = (Select-String -Path Sources\ClangNotchWin\AppVersion.swift -Pattern 'appVersion = "(.+)"').Matches[0].Groups[1].Value
+& $iscc /Q "/DStage=$((Resolve-Path $stage).Path)" "/DArch=$Arch" "/DAppVersion=$version" installer\ClangNotch.iss
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
 Get-ChildItem dist\*.exe | Sort-Object LastWriteTime | Select-Object -Last 1 | ForEach-Object { "{0} ({1:N1} MB)" -f $_.FullName, ($_.Length / 1MB) }

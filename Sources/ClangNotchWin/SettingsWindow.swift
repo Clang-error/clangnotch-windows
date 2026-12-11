@@ -8,7 +8,7 @@ final class SettingsWindow {
     static let shared = SettingsWindow()
 
     enum Page: CaseIterable {
-        case general, notch, claude, codex, gemini, security
+        case general, notch, claude, codex, gemini, security, about
 
         var title: String {
             switch self {
@@ -18,6 +18,7 @@ final class SettingsWindow {
             case .codex: return "Codex"
             case .gemini: return "Gemini"
             case .security: return L("개인정보와 보안", "Privacy and Security")
+            case .about: return L("정보", "About")
             }
         }
 
@@ -38,6 +39,10 @@ final class SettingsWindow {
         case choice(Choice)
         /// The agent's name, what it has now, and its switch.
         case identity(ClosedWingAgent, Setting)
+        /// 정보's top: the icon, the name, the version and the developer.
+        case app
+        /// Where the update stands, and its button.
+        case update
     }
 
     private struct Row {
@@ -59,6 +64,7 @@ final class SettingsWindow {
         case toggle(Setting)
         case login
         case choice(Choice)
+        case update
         case minimize, close
     }
 
@@ -98,6 +104,9 @@ final class SettingsWindow {
     var status: (ClosedWingAgent) -> String = { _ in "" }
     /// A switch was flipped, for what it starts or stops beyond the stored value.
     var changed: (Setting) -> Void = { _ in }
+    /// The update row's line and button (nil while there's nothing to press), and the press.
+    var update: () -> (line: String, button: String?) = { ("", nil) }
+    var updatePressed: () -> Void = {}
 
     private(set) var hwnd: HWND?
     private var page = Page.general
@@ -268,6 +277,7 @@ final class SettingsWindow {
             changed(setting)
         case .login: LoginItem.set(!LoginItem.isOn)
         case .choice(let choice): pick(choice)
+        case .update: updatePressed()
         case .minimize: ShowWindow(hwnd, SW_MINIMIZE)
         case .close: DestroyWindow(hwnd)
         }
@@ -307,6 +317,11 @@ final class SettingsWindow {
             return [
                 Section(rows: [Row(title: L("표시 언어", "Display language"), kind: .choice(.language))]),
                 Section(header: L("시작", "Startup"), rows: [Row(title: L("로그인 시 실행", "Launch at login"), kind: .login)]),
+                Section(header: L("업데이트", "Updates"), rows: [
+                    Row(title: L("업데이트 자동으로 받기", "Download updates automatically"),
+                        caption: L("새 버전을 받아 두고 정보와 트레이 메뉴에 표시.", "Downloads a new version and shows it in About and the tray menu."),
+                        kind: .toggle(.checkForUpdates)),
+                ]),
             ]
         case .notch:
             return [Section(rows: [Row(title: L("바탕", "Surface"), kind: .choice(.surface))]),
@@ -355,6 +370,9 @@ final class SettingsWindow {
                         kind: .toggle(.geminiUsage), needs: .gemini),
                 ]),
             ]
+        case .about:
+            return [Section(rows: [Row(title: "ClangNotch", kind: .app)]),
+                    Section(header: L("업데이트", "Updates"), rows: [Row(title: update().line, kind: .update)])]
         case .security:
             return [Section(header: L("노치에서 허용", "Allowing from the notch"), rows: [
                 Row(title: L("위험 표시가 있는 명령도 허용", "Allow despite a danger sign"),
@@ -412,7 +430,7 @@ final class SettingsWindow {
         canvas.text("ClangNotch", size: 13, weight: 600, x: 60, y: 54, rgb: text)
         canvas.text("Windows", size: 11, x: 60, y: 70, rgb: secondary)
         var y = 96.0
-        for group in [[Page.general, .notch], [.claude, .codex, .gemini, .security]] {
+        for group in [[Page.general, .notch], [.claude, .codex, .gemini, .security], [.about]] {
             for page in group {
                 let selected = page == self.page
                 if selected || hovering(.page(page)) {
@@ -432,6 +450,11 @@ final class SettingsWindow {
         if let agent = page.agent {
             canvas.roundRect(x, y, 22, 22, radius: 6, fill: (primary, 0.08))
             mark(agent, x: x + 4.4, y: y + 4.4, size: 13.2)
+            return
+        }
+        // The Mac's 정보 is the app icon.
+        if page == .about {
+            canvas.icon(.app, x: x, y: y, size: 22)
             return
         }
         canvas.icon(page == .general ? .generalPage : page == .notch ? .notchPage : .securityPage, x: x, y: y, size: 22)
@@ -496,7 +519,11 @@ final class SettingsWindow {
     }
 
     private func rowHeight(_ row: Row, width: Double) -> Double {
-        if case .identity = row.kind { return 56 }
+        switch row.kind {
+        case .identity: return 56
+        case .app: return 76
+        default: break
+        }
         let lines = captionLines(row, width: width).count
         return max(38, 9 + 17 + (lines > 0 ? 2 + Double(lines) * 15 : 0) + 9)
     }
@@ -523,7 +550,23 @@ final class SettingsWindow {
         case .choice(let choice):
             drawText(row, left: left, top: top, width: width, alpha: 1)
             drawPicker(choice, right: left + width - 12, middle: top + height / 2)
+        case .app:
+            canvas.icon(.app, x: left + 12, y: top + 12, size: 52)
+            canvas.text(row.title, size: 15, weight: 600, x: left + 76, y: top + 22, rgb: text)
+            canvas.text(L("버전 \(appVersion)", "Version \(appVersion)"), size: 12, x: left + 76, y: top + 40, rgb: secondary)
+            canvas.text(L("개발자 Clang_error", "Developer: Clang_error"), size: 11, x: left + 76, y: top + 56, rgb: secondary)
+        case .update:
+            drawText(row, left: left, top: top, width: width, alpha: 1)
+            if let title = update().button { drawButton(title, right: left + width - 12, middle: top + height / 2, action: .update) }
         }
+    }
+
+    /// The Mac's bordered push button.
+    private func drawButton(_ title: String, right: Double, middle: Double, action: Action) {
+        let w = canvas.textWidth(title, size: 13) + 24, h = 24.0, x = right - w, y = middle - h / 2
+        canvas.roundRect(x, y, w, h, radius: 6, fill: (primary, hovering(action) ? 0.12 : 0.07), stroke: (primary, dark ? 0.1 : 0.08))
+        canvas.text(title, size: 13, x: x + 12, y: middle, rgb: text)
+        hits.append((x, y, w, h, action))
     }
 
     private func drawText(_ row: Row, left: Double, top: Double, width: Double, alpha: Double) {

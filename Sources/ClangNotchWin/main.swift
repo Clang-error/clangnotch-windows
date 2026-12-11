@@ -319,8 +319,43 @@ SettingsWindow.shared.status = accountStatus
 SettingsWindow.shared.changed = { setting in
     switch setting {
     case .claude, .claudeHooks, .codex, .codexAnswers, .gemini: if !demo { hooksFollowSettings() }
-    case .keepInFullScreen, .notchLiquidGlass, .claudeUsage, .codexUsage, .geminiUsage, .allowFlagged, .allowUnread: break
+    case .keepInFullScreen, .notchLiquidGlass, .claudeUsage, .codexUsage, .geminiUsage, .allowFlagged, .allowUnread,
+         .checkForUpdates: break
     }
+}
+
+let updater = Updater(feed: CommandLine.arguments.firstIndex(of: "--update-feed")
+    .flatMap { CommandLine.arguments.indices.contains($0 + 1) ? URL(string: CommandLine.arguments[$0 + 1]) : nil })
+
+/// 재시작해서 업데이트: the installer stops this copy, so it goes first.
+func installUpdate() {
+    if updater.install() { quit() }
+    SettingsWindow.shared.refresh()
+}
+
+SettingsWindow.shared.update = {
+    switch updater.state {
+    case .idle: return (L("새 버전 확인", "Check for a new version"), L("지금 확인", "Check Now"))
+    case .checking: return (L("확인 중…", "Checking…"), nil)
+    case .upToDate: return (L("최신 버전 사용 중", "You're up to date"), L("지금 확인", "Check Now"))
+    case .failed: return (L("확인 실패. 인터넷 연결 확인 필요.", "Couldn't check. Check your connection."), L("지금 확인", "Check Now"))
+    case .available(let version): return (L("새 버전 \(version)", "Version \(version) available"), L("받기", "Download"))
+    case .downloading(let version): return (L("새 버전 \(version) 받는 중…", "Downloading version \(version)…"), nil)
+    case .ready(let version): return (L("새 버전 \(version) 준비됨", "Version \(version) is ready"), L("재시작해서 업데이트", "Restart to Update"))
+    case .rejected(let version):
+        return (L("새 버전 \(version)의 서명이 맞지 않아 설치 안 함.", "Version \(version) isn't signed as expected, so it isn't installed."),
+                L("지금 확인", "Check Now"))
+    case .installFailed:
+        return (L("설치하지 못했습니다. 릴리스 페이지에서 받으세요.", "Couldn't install. Get it from the release page."), L("받기", "Download"))
+    }
+}
+SettingsWindow.shared.updatePressed = {
+    switch updater.state {
+    case .ready: installUpdate()
+    case .available, .installFailed: updater.openReleasePage()
+    default: updater.checkNow()
+    }
+    SettingsWindow.shared.refresh()
 }
 
 /// The Codex question on show, as the Mac shows one when it can't answer from the notch.
@@ -594,11 +629,14 @@ while true {
             lines.append(name + " " + [card.five, card.week].compactMap { $0 }.map { "\($0.period) \(Int($0.percent.rounded()))%" }
                 .joined(separator: ", "))
         }
-        tray.menu(lines: lines.filter { !$0.isEmpty }, loginOn: LoginItem.isOn)
+        var ready: String?
+        if case .ready(let version) = updater.state { ready = version }
+        tray.menu(lines: lines.filter { !$0.isEmpty }, update: ready, loginOn: LoginItem.isOn)
     }
     if let picked = trayPicked {
         trayPicked = nil
         switch picked {
+        case .update: installUpdate()
         case .settings: SettingsWindow.shared.show()
         case .login: LoginItem.set(!LoginItem.isOn)
         case .quit: quit()
@@ -610,6 +648,7 @@ while true {
         Motion.read()
         pill.hidden = !settings[.keepInFullScreen] && FullScreen.covers(pill.hwnd)
         pill.liquidGlass = settings[.notchLiquidGlass]
+        if !demo, updater.poll(now: now, automatic: settings[.checkForUpdates]) { SettingsWindow.shared.refresh() }
         if pill.hidden, pill.isOpen { pill.close() }
         if !demo {
             if settings[.claude] { claude.poll(now: now) }
