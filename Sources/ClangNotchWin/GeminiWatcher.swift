@@ -53,9 +53,10 @@ final class GeminiWatcher {
         try GeminiHooks.remove(from: hooksFile)
     }
 
-    private var hooksFile: URL {
-        root.deletingLastPathComponent().appendingPathComponent("config").appendingPathComponent("hooks.json")
-    }
+    private var hooksFile: URL { Self.hooksFile }
+
+    static let hooksFile = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".gemini").appendingPathComponent("config").appendingPathComponent("hooks.json")
 
     func receive(_ body: Data, now: Date) {
         guard let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],

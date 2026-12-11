@@ -5,6 +5,14 @@ import WinSDK
 SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT(bitPattern: -4))
 
 let demo = CommandLine.arguments.contains("--demo")
+// The uninstaller's last call before the files go: the hooks and the login item go with the app.
+if CommandLine.arguments.contains("--uninstall") {
+    try? ClaudeHooks.remove()
+    try? GeminiHooks.remove(from: GeminiWatcher.hooksFile)
+    try? CodexAnswerHook.sync(enabled: false)
+    LoginItem.set(false)
+    exit(0)
+}
 // One copy: the login item and a start by hand would make two notches.
 if !demo {
     _ = CreateMutexW(nil, false, Array("Local\\ClangNotchWin".utf16) + [0])

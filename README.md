@@ -12,6 +12,9 @@ Needs the Swift toolchain for Windows and the Visual Studio Build Tools (C++ too
 git clone --recurse-submodules <this repo>
 swift build -c release          # development build, needs the Swift runtime on the PC
 tools\build-release.ps1         # release build, Swift linked into the exe
+tools\build-installer.ps1       # dist\ClangNotch-Setup-<version>.exe, needs Inno Setup 6
 ```
+
+The installer is per user (`%LOCALAPPDATA%\Programs\ClangNotch`, no admin). The version is `AppVersion` in `installer\ClangNotch.iss`. Uninstalling runs `ClangNotch.exe --uninstall`, which takes the app's hooks out of Claude Code, Codex and Antigravity and turns off its login item, then deletes `%LOCALAPPDATA%\ClangNotch` and `%USERPROFILE%\.clangnotch`. `tools/make-ico.py` (on a Mac) makes `installer\ClangNotch.ico` from the Mac app's icon.
 
 `--demo` runs through the states without an agent.
