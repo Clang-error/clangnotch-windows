@@ -42,20 +42,35 @@ bool setUp() {
 
 }
 
-extern "C" int cn_text_mask(const uint16_t *text, int length, int mono, int weight, float sizePx, CNTextMask *out) {
-    std::memset(out, 0, sizeof(*out));
-    if (length <= 0 || !setUp()) return 0;
-
+/// One line, unwrapped, in the pill's faces; nullptr on failure.
+static IDWriteTextLayout *lineLayout(const uint16_t *text, int length, int mono, int weight, float sizePx) {
+    if (length <= 0 || !setUp()) return nullptr;
     IDWriteTextFormat *format = nullptr;
     if (FAILED(writeFactory->CreateTextFormat(mono ? monoFamily : uiFamily, nullptr,
                                               static_cast<DWRITE_FONT_WEIGHT>(weight), DWRITE_FONT_STYLE_NORMAL,
-                                              DWRITE_FONT_STRETCH_NORMAL, sizePx, L"", &format))) return 0;
+                                              DWRITE_FONT_STRETCH_NORMAL, sizePx, L"", &format))) return nullptr;
     format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     IDWriteTextLayout *layout = nullptr;
     HRESULT made = writeFactory->CreateTextLayout(reinterpret_cast<const wchar_t *>(text), length, format,
                                                   100000.0f, 1000.0f, &layout);
     format->Release();
-    if (FAILED(made)) return 0;
+    return SUCCEEDED(made) ? layout : nullptr;
+}
+
+extern "C" float cn_text_width(const uint16_t *text, int length, int mono, int weight, float sizePx) {
+    if (length <= 0) return 0;
+    IDWriteTextLayout *layout = lineLayout(text, length, mono, weight, sizePx);
+    if (!layout) return -1;
+    DWRITE_TEXT_METRICS metrics = {};
+    HRESULT measured = layout->GetMetrics(&metrics);
+    layout->Release();
+    return SUCCEEDED(measured) ? metrics.widthIncludingTrailingWhitespace : -1;
+}
+
+extern "C" int cn_text_mask(const uint16_t *text, int length, int mono, int weight, float sizePx, CNTextMask *out) {
+    std::memset(out, 0, sizeof(*out));
+    IDWriteTextLayout *layout = lineLayout(text, length, mono, weight, sizePx);
+    if (!layout) return 0;
 
     DWRITE_TEXT_METRICS metrics = {};
     layout->GetMetrics(&metrics);

@@ -248,28 +248,43 @@ extension Pill {
 
 extension WinText {
     /// `text` in lines no wider than `width`, broken at spaces where it can and anywhere where it
-    /// can't (Korean runs on without them); the last line ends in "…" when text is left over.
+    /// can't (Korean runs on without them); the last line ends in "…" when text is left over. No
+    /// glyph is narrower than a fifth of the size, so longer pieces than that allows aren't measured,
+    /// and each line's length is tried first at the last one's, which a long run of text keeps.
     static func wrap(_ text: String, _ face: Face, size: Double, width: Double, lines: Int) -> [String] {
-        var rest = Substring(text.split(separator: "\n").first ?? "").trimmingCharacters(in: .whitespaces)[...]
+        let chars = Array(Substring(text.split(separator: "\n").first ?? "").trimmingCharacters(in: .whitespaces))
         var result: [String] = []
-        while !rest.isEmpty, result.count < lines {
+        let most = Int(width / (size * 0.2)) + 1
+        var start = 0, guess = 0
+        while start < chars.count, result.count < lines {
             let last = result.count == lines - 1
-            if Double(self.width(String(rest), face, size: size)) <= width {
-                result.append(String(rest))
+            let left = chars.count - start
+            if left <= most, Double(self.width(String(chars[start...]), face, size: size)) <= width {
+                result.append(String(chars[start...]))
                 break
             }
             let room = last ? width - Double(self.width("…", face, size: size)) : width
-            let chars = Array(rest)
-            var low = 1, high = chars.count
-            while low < high {
-                let mid = (low + high + 1) / 2
-                if Double(self.width(String(chars[..<mid]), face, size: size)) <= room { low = mid } else { high = mid - 1 }
+            func fits(_ count: Int) -> Bool {
+                Double(self.width(String(chars[start..<(start + count)]), face, size: size)) <= room
             }
+            let limit = min(left, most)
+            var low = 1
+            if guess > 0, guess < limit, fits(guess), !fits(guess + 1) {
+                low = guess
+            } else {
+                var high = limit
+                while low < high {
+                    let mid = (low + high + 1) / 2
+                    if fits(mid) { low = mid } else { high = mid - 1 }
+                }
+            }
+            guess = low
             var cut = low
-            if !last, let space = chars[..<cut].lastIndex(of: " "), space > 0 { cut = space }
-            let line = String(chars[..<cut]).trimmingCharacters(in: .whitespaces)
+            if !last, let space = chars[start..<(start + cut)].lastIndex(of: " "), space > start { cut = space - start }
+            let line = String(chars[start..<(start + cut)]).trimmingCharacters(in: .whitespaces)
             result.append(last ? line + "…" : line)
-            rest = String(chars[cut...]).trimmingCharacters(in: .whitespaces)[...]
+            start += cut
+            while start < chars.count, chars[start] == " " { start += 1 }
         }
         return result
     }

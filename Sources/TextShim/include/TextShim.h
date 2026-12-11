@@ -19,6 +19,9 @@ typedef struct {
 int cn_text_mask(const uint16_t *text, int length, int mono, int weight, float sizePx, CNTextMask *out);
 void cn_text_free(CNTextMask *mask);
 
+/// The line's advance in pixels, measured without drawing it; -1 on failure.
+float cn_text_width(const uint16_t *text, int length, int mono, int weight, float sizePx);
+
 #ifdef __cplusplus
 }
 #endif

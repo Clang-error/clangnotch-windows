@@ -110,7 +110,7 @@ final class Pill {
         case question(QuestionNotice)
     }
 
-    enum DropdownHit: Equatable { case close, open, terminal, deny, allow, option(Int), custom, back, next }
+    enum DropdownHit: Equatable { case close, open, terminal, deny, allow, expand, option(Int), custom, back, next }
 
     /// A request waits on this dropdown: it stays down until answered.
     var holdsRequest: Bool {
@@ -131,7 +131,9 @@ final class Pill {
     /// with every pixel run.
     var peekLines: (id: Foundation.UUID, scale: Double, lines: [String])?
     /// The same for the 권한 드롭다운's text.
-    var permissionLines: (id: Foundation.UUID, scale: Double, lines: [String])?
+    var permissionLines: (id: Foundation.UUID, scale: Double, expanded: Bool, lines: [PermissionLine])?
+    /// 전체 보기 on the shown request: the first line in view, and whether the last has been seen.
+    var permissionScroll: (id: Foundation.UUID, first: Int, seenEnd: Bool)?
     /// And the 질문 드롭다운's.
     var questionLines: (notice: QuestionNotice, scale: Double, layouts: [QuestionLayout])?
     /// Open, or a dropdown down: what the body springs toward.

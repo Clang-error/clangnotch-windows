@@ -21,12 +21,15 @@ if !demo {
 let pill = Pill()
 /// A click on the notch, for the loop to act on.
 var clicked = false
+/// Wheel turns over the notch not yet acted on, in WHEEL_DELTA units (120 a notch).
+var wheel = 0
 pill.create { hwnd, message, wParam, lParam in
     switch message {
     case UINT(WM_DESTROY): PostQuitMessage(0); return 0
     // A click takes no focus from the app in front.
     case UINT(WM_MOUSEACTIVATE): return LRESULT(MA_NOACTIVATE)
     case UINT(WM_LBUTTONDOWN): clicked = true; return 0
+    case UINT(WM_MOUSEWHEEL): wheel += Int(Int16(truncatingIfNeeded: Int(wParam >> 16))); return 0
     default: return DefWindowProcW(hwnd, message, wParam, lParam)
     }
 }
@@ -511,6 +514,8 @@ while true {
                     // Claude's own prompt is where the answer goes now.
                     permissions.decide(notice.id, .terminal)
                     if let window = SessionWindow.find(session: notice.sessionId) { SessionWindow.focus(window) }
+                case .expand:
+                    pill.expandPermission(notice)
                 case .deny, .allow:
                     // A click meant for the request before this one can land here just after it.
                     guard now.timeIntervalSince(pill.peekShownAt) >= 0.5 else { break }
@@ -572,6 +577,13 @@ while true {
         }
     }
     followTyping(now: now)
+    // Three lines a notch, down for a turn toward the user; a touchpad's small turns add up.
+    if wheel != 0 {
+        let lines = -wheel / 40
+        wheel += lines * 40
+        if pill.peekDown, case .permission(let notice) = pill.peek, lines != 0 { pill.scrollPermission(notice, by: lines) }
+        if !pill.peekDown { wheel = 0 }
+    }
     if trayClicked {
         trayClicked = false
         var lines = [L("세션 \(pill.sessions.count)개", "\(pill.sessions.count) sessions")]

@@ -1,5 +1,6 @@
 import Foundation
 import WinSDK
+import TextShim
 
 /// Text for the pill, in the display's pixels. Sizes elsewhere are in DIPs, the Mac's points:
 /// one DIP is `scale` pixels.
@@ -10,11 +11,20 @@ enum WinText {
     private(set) static var scale = 1.0
 
     private static var masks: [String: TextMask] = [:]
+    private static var widths: [String: CGFloat] = [:]
 
     /// A new scale draws every string again at its size.
     static func rescale(_ scale: Double) {
         self.scale = scale
         masks.removeAll()
+        widths.removeAll()
+    }
+
+    private static func style(_ face: Face) -> (mono: Bool, weight: Int) {
+        switch face {
+        case .mono: return (true, 400)
+        case .ui(let weight): return (false, weight == .semibold ? 600 : weight == .medium ? 500 : 400)
+        }
     }
 
     /// Drawn once per string, face and size; the pill asks for the same few every frame.
@@ -22,20 +32,23 @@ enum WinText {
         let key = "\(face)|\(size)|\(text)"
         if let mask = masks[key] { return mask }
         if masks.count > 300 { masks.removeAll() }
-        let mask: TextMask
-        switch face {
-        case .mono: mask = TextMask(text, mono: true, weight: 400, sizePx: size * scale)
-        case .ui(let weight):
-            mask = TextMask(text, mono: false, weight: weight == .semibold ? 600 : weight == .medium ? 500 : 400,
-                            sizePx: size * scale)
-        }
+        let style = style(face)
+        let mask = TextMask(text, mono: style.mono, weight: style.weight, sizePx: size * scale)
         masks[key] = mask
         return mask
     }
 
-    /// Width in DIPs.
+    /// Width in DIPs, laid out but not drawn. One that can't be measured is taken as too wide for
+    /// anything, so text is never thought to fit when it might not.
     static func width(_ text: String, _ face: Face, size: Double) -> CGFloat {
-        CGFloat(ceil(Double(max(mask(text, face, size: size).width - 2, 0)) / scale))
+        let key = "\(face)|\(size)|\(text)"
+        if let width = widths[key] { return width }
+        if widths.count > 2000 { widths.removeAll() }
+        let wide = Array(text.utf16), style = style(face)
+        let pixels = cn_text_width(wide, Int32(wide.count), style.mono ? 1 : 0, Int32(style.weight), Float(size * scale))
+        let width = pixels < 0 ? CGFloat.greatestFiniteMagnitude : CGFloat(ceil(ceil(Double(pixels)) / scale))
+        widths[key] = width
+        return width
     }
 }
 

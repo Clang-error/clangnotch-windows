@@ -335,11 +335,11 @@ final class SettingsWindow {
                                "Allow from the notch even when it flags a downloaded script, administrator rights or secrets."),
                     kind: .toggle(.allowFlagged)),
                 Row(title: L("긴 명령도 펼치지 않고 허용", "Allow long commands without opening them"),
-                    caption: L("3줄 또는 180자 초과 명령도 노치에서 허용 가능.",
-                               "Allow from the notch a command over 3 lines or 180 characters."),
+                    caption: L("3줄 또는 180자 초과 명령을 전체 보기 확인 없이 허용 가능.",
+                               "Allow a command longer than 3 lines or 180 characters without reading it to the end in Show all."),
                     kind: .toggle(.allowUnread)),
-            ], footer: L("기본 설정에서는 위험 표시가 있거나 긴 명령은 터미널에서만 허용. 위 옵션 사용 시 명령 실행 결과는 사용자 책임.",
-                         "By default a command with a danger sign, or a long one, is allowed only in the terminal. What a command does after you turn these on is your own responsibility."))]
+            ], footer: L("기본 설정에서는 위험 표시가 있는 명령은 터미널에서만 허용. 잘린 명령은 전체 보기에서 끝까지 확인한 뒤 노치에서 허용 가능, 전체 보기에 다 담기지 않으면 터미널에서 허용. 위 옵션 사용 시 명령 실행 결과는 사용자 책임.",
+                         "By default a command with a danger sign is allowed only in the terminal. A command that doesn't show in full can be allowed from the notch once read to the end in Show all, or in the terminal when it's too long for Show all. What a command does after you turn these on is your own responsibility."))]
         }
     }
 
