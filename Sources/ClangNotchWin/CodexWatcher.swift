@@ -22,6 +22,10 @@ final class CodexWatcher {
     /// Questions answered from the notch: no answer line reaches the rollout that way.
     private var dismissed: Set<String> = []
     private var activity: [URL: CodexScan.Activity] = [:]
+    private var sizes: [URL: UInt64] = [:]
+    /// Rollouts that grew at the last pass: written lately though Windows still gives the date
+    /// Codex opened them on.
+    private var grown: Set<URL> = []
     private var lastScan = Date.distantPast
     private var scanning = false
     private let lock = NSLock()
@@ -153,7 +157,7 @@ final class CodexWatcher {
             .map(\.session.jsonlFile))
         let input = CodexScan.Input(roots: [.init(url: root, isRemote: false)], now: now,
                                     recentAfter: now.addingTimeInterval(-ClaudeWatcher.listedFor), retained: retained,
-                                    pinned: [], readsRateLimits: !limits.hasData, activity: activity)
+                                    pinned: [], readsRateLimits: !limits.hasData, activity: activity, sizes: sizes)
         Thread.detachNewThread { [weak self] in
             let scan = CodexScan.read(input)
             guard let self else { return }
@@ -166,6 +170,8 @@ final class CodexWatcher {
     private func apply(_ scan: CodexScan, now: Date) {
         scanning = false
         activity = scan.activity
+        sizes = scan.sizes
+        grown = scan.grown
         for event in scan.limitEvents {
             switch event {
             case .limits(let limits, let at): merge(limits, at: at)
@@ -193,7 +199,7 @@ final class CodexWatcher {
         // A turn read back stays open only if the rollout and its last event are recent;
         // otherwise it ended somewhere the rollout doesn't say (the process quit).
         let modified = try? session.jsonlFile.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-        let live = modified.map { now.timeIntervalSince($0) < Self.turnSafetyTimeout } == true
+        let live = (grown.contains(session.jsonlFile) || modified.map { now.timeIntervalSince($0) < Self.turnSafetyTimeout } == true)
             && watched.state.lastUpdateTime.map { now.timeIntervalSince($0) < Self.turnSafetyTimeout } == true
         if !live {
             watched.state.activeTools.removeAll()
