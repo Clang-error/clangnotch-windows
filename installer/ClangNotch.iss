@@ -62,6 +62,7 @@ Name: "startatlogin"; Description: "{cm:StartAtLogin}"
 Source: "{#Stage}\ClangNotch.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\*.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "ClangNotch.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "Sounds\*.wav"; DestDir: "{app}\Sounds"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\ClangNotch.exe"; IconFilename: "{app}\ClangNotch.ico"

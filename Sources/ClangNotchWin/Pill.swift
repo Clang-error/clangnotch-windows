@@ -154,6 +154,11 @@ final class Pill {
     private(set) var peekShownAt = Date.distantPast
     /// Requests waiting, for the 권한 드롭다운's "1/2".
     var permissionCount = 0
+    /// Sessions waiting on an answer or an approval: the header's 응답 대기 capsule.
+    var waitingCount = 0
+    /// The NEEDS YOU 카드 while the notch is open.
+    var needs: Needs?
+    var needsCache: (key: String, lines: (question: [String], options: [String]))?
     /// The dropdown's headline in lines, kept per notice and scale: the body's size asks for it
     /// with every pixel run.
     var peekLines: (id: Foundation.UUID, scale: Double, lines: [String])?
@@ -354,6 +359,7 @@ final class Pill {
             || abs(openness - (isExpanded ? 1 : 0)) > 0.001 || abs(opennessVelocity) > 0.001 || peekDown
             || glowAlpha != (glows ? 1 : 0) || !Motion.still && glowAlpha > 0
             || toolWipe != nil || revealAge != nil || dismissAge != nil
+            || isOpen && waitingCount > 0 && !Motion.still
     }
 
     /// The body's box on screen, in pixels: where the cursor counts as over the notch. While
@@ -748,6 +754,9 @@ final class Pill {
         case .answer, .needsOK:
             let label = part == .needsOK ? "Needs OK" : "Answer"
             text(label, .ui(.semibold), size: 9, x: x + 4, clip: width - 4, y: mid, rgb: Self.white, alpha: 0.9)
+        case .geminiMark:
+            // The small Gemini icon at the outer end of Claude's wing when all three work.
+            draw(AgentIcon.of(.gemini), x: x + width / 2, y: mid, size: width)
         case .locked:
             text("Locked", .ui(.semibold), size: 10, x: x + 18, clip: width - 18, y: mid, rgb: Self.white, alpha: 0.85)
         default:

@@ -16,7 +16,7 @@
 
 The Windows version of [ClangNotch](https://github.com/Clang-error/clangnotch). It sits at the top centre of the screen like a notch and shows what Claude Code, Codex and Gemini are doing: which tool is running, whether a reply has finished, and whether one is waiting on you.
 
-Early (0.2.1): it supports the Mac app's agent features so far.
+Early (0.2.2): it supports the Mac app's agent features so far.
 
 ## Mac and Windows
 
@@ -31,8 +31,8 @@ Early (0.2.1): it supports the Mac app's agent features so far.
 | Sessions list | ✓ | ✓ |
 | Session view with steps and file changes | ✓ | ✗ |
 | Agents tab: tokens and daily activity | ✓ | ✗ |
-| Subagents in the notch | ✓ | ✗ |
-| Waiting reminders and sounds | ✓ | ✗ |
+| Subagents in the notch | ✓ | ✓ |
+| Waiting reminders and sounds | ✓ | ✓ |
 | Sessions on SSH hosts | ✓ | ✗ |
 | ClangNotch Mobile (iPhone) | ✓ | ✗ |
 | **Tools** | Supported | Partly |
@@ -42,7 +42,7 @@ Early (0.2.1): it supports the Mac app's agent features so far.
 | **Notch and app** | Supported | Partly |
 | Liquid Glass | ✓ | ✓ |
 | Other colours (wallpaper, eyedropper and more) | ✓ | Tint only |
-| Pick the display | ✓ | ✗ |
+| Pick the display | ✓ | ✓ |
 | Hide over full-screen apps | ✓ | ✓ |
 | Menu bar icon / tray icon | ✓ | ✓ |
 | Launch at login, Korean and English | ✓ | ✓ |

@@ -186,23 +186,42 @@ func demoInput(_ t: Double, start: Date) -> ClosedWingInput {
     if let tool {
         input.claude.isActive = true
         input.claude.isWorking = true
-        input.claude.iconCount = 1
+        input.claude.iconCount = 2
         input.claude.turnStart = start
         if !tool.isEmpty { input.claude.activeTool = .init(name: tool) }
     }
     if done { input.done = .claude }
+    let codexTools = ["Shell", "Read", "Edit", "Search"]
+    input.codex.isActive = true
+    input.codex.isWorking = true
+    input.codex.iconCount = 1
+    input.codex.turnStart = start.addingTimeInterval(-40)
+    input.codex.activeTool = .init(name: codexTools[Int(t / 3.5) % codexTools.count])
+    input.gemini.isActive = true
+    input.gemini.isWorking = true
+    input.gemini.iconCount = 1
+    input.gemini.turnStart = start.addingTimeInterval(-15)
     return input
 }
 
-/// The demo's sessions: the one at work follows the wings, two more sit quiet.
-func demoRows(_ input: ClosedWingInput) -> [SessionRow] {
+/// The demo's sessions: Claude's follows the wings with two subagents under it, Codex and
+/// Gemini work beside it, one more sits quiet.
+func demoRows(_ input: ClosedWingInput, now: Date) -> [SessionRow] {
     let working = input.claude.isWorking
+    let subagents = working ? [
+        ClaudeSubagent(id: "explore", description: "Find the upload tests", agentType: "Explore", awaitedToolUseId: nil,
+                       tool: ClaudeToolExecution(id: "grep", toolName: "Grep", argument: "retryUpload", startTime: now)),
+        ClaudeSubagent(id: "review", description: "Review the backoff change", agentType: "code-reviewer",
+                       awaitedToolUseId: nil, tool: nil),
+    ] : []
     return [
         SessionRow(id: "orbit", agent: .claude, name: "orbit-api", model: "Opus 5.5", app: "Terminal",
                    activity: working ? input.claude.activeTool?.name ?? "Thinking" : "Add retry to the upload client",
-                   working: working),
+                   working: working, subagents: subagents),
         SessionRow(id: "atlas", agent: .codex, name: "atlas-cli", model: "GPT-6.2 Astra", app: "Codex app",
-                   activity: "Retry failed uploads with backoff", working: false),
+                   activity: input.codex.activeTool?.name ?? "Thinking", working: true),
+        SessionRow(id: "nova", agent: .gemini, name: "nova-web", model: "Gemini 3.5 Pro", app: "Terminal",
+                   activity: "Thinking", working: true),
         SessionRow(id: "notch", agent: .claude, name: "clangnotch-windows", model: "Opus 5.5", app: "VS Code",
                    activity: "Pill draws the shared wing layout", working: false),
     ]
@@ -218,7 +237,9 @@ func demoLimits(_ now: Date) -> [AgentLimits] {
     return [AgentLimits(five: cell(L("5시간", "5h"), percent: 42, left: 2 * 3_600 + 240, rate: 6.0 / 3_600),
                         week: cell(L("주간", "Weekly"), percent: 71, left: 2 * 86_400 + 5 * 3_600, rate: 1.2 / 3_600)),
             AgentLimits(agent: .codex, five: cell(L("5시간", "5h"), percent: 18, left: 3 * 3_600, rate: 3.0 / 3_600),
-                        week: cell(L("주간", "Weekly"), percent: 36, left: 4 * 86_400, rate: 0.3 / 3_600))]
+                        week: cell(L("주간", "Weekly"), percent: 36, left: 4 * 86_400, rate: 0.3 / 3_600)),
+            AgentLimits(agent: .gemini, five: cell(L("5시간", "5h"), percent: 9, left: 4 * 3_600 + 1_800, rate: 1.5 / 3_600),
+                        week: cell(L("주간", "Weekly"), percent: 24, left: 3 * 86_400 + 6 * 3_600, rate: 0.25 / 3_600))]
 }
 
 /// `--trace` writes each change of what the wings and the session rows show to
@@ -251,6 +272,7 @@ func record(_ rows: [SessionRow], now: Date) {
 /// A finished session: the 완료 드롭다운, unless its window is in front or the notch is open.
 func finished(_ turn: CompletedTurn, agent: ClosedWingAgent, now: Date) {
     guard !pill.isOpen else { return }
+    Sounds.play(.done)
     let window = SessionWindow.find(session: turn.sessionId)
     if SessionWindow.isInFront(window) {
         doneFlashAt = now
@@ -259,7 +281,7 @@ func finished(_ turn: CompletedTurn, agent: ClosedWingAgent, now: Date) {
     }
     let title = window == nil ? L("확인", "OK") : goTitle(turn.sessionId)
     let notice = DoneNotice(turn: turn, agent: agent, label: label(for: turn.sessionId), window: window, buttonTitle: title, at: now)
-    if permissions.first != nil || questions.first != nil || claudeAppQuestion != nil || codexQuestion != nil {
+    if permissions.first != nil || questions.first != nil || claudeReadQuestion != nil || codexQuestion != nil {
         pendingDone = notice
     } else {
         dropDone(notice, now: now)
@@ -321,7 +343,7 @@ SettingsWindow.shared.changed = { setting in
     switch setting {
     case .claude, .claudeHooks, .codex, .codexAnswers, .gemini: if !demo { hooksFollowSettings() }
     case .keepInFullScreen, .notchLiquidGlass, .claudeUsage, .claudeUsageOnMac, .codexUsage, .geminiUsage, .allowFlagged, .allowUnread,
-         .checkForUpdates: break
+         .checkForUpdates, .sounds, .muteWhenLocked: break
     }
 }
 
@@ -442,7 +464,10 @@ func followTyping(now: Date) {
 /// ✕ or the way to the session: a question read from a session stays away.
 func dismissWait(_ notice: QuestionNotice) {
     if notice === claudeWait { claude.dismissWait(notice.requestId, in: notice.sessionId); claudeWait = nil }
-    if notice === claudeAppQuestion { dismissedClaudeQuestions.insert(notice.requestId); claudeAppQuestion = nil }
+    if notice.agent == .claude, !notice.questions.isEmpty {
+        dismissedClaudeQuestions.formUnion(claude.dismissQuestions(in: notice.sessionId))
+        if notice === claudeReadQuestion { claudeReadQuestion = nil }
+    }
     if notice.agent == .codex { dismissedCodexQuestions.insert(notice.requestId); codexQuestion = nil }
 }
 
@@ -462,28 +487,27 @@ func followClaudeWait(now: Date) {
     claudeWait = notice
 }
 
-/// A question the Claude app asks in its own window: no hook holds it, so, as the Mac shows a
-/// question it can't answer, it comes down to read, with the way to the app.
-var claudeAppQuestion: QuestionNotice?
+/// A question read from a Claude session that no hook holds (the Claude app's, or one whose hook
+/// let go), so, as the Mac shows a question it can't answer, it comes down to read, with the way
+/// to the session.
+var claudeReadQuestion: QuestionNotice?
 var dismissedClaudeQuestions: Set<String> = []
 /// When each session last had a question held by its hook. That question is the one the session
 /// shows pending until Claude writes the answer: it doesn't come down again to read after the pick.
 var heldClaudeQuestionAt: [String: Date] = [:]
-func followClaudeAppQuestion(now: Date) {
+func followClaudeReadQuestion(now: Date) {
     for item in questions.items { heldClaudeQuestionAt[item.notice.sessionId] = now }
-    if let (id, request) = claude.appQuestion, let held = heldClaudeQuestionAt[id], now.timeIntervalSince(held) < 10 {
-        dismissedClaudeQuestions.insert(request.id)
-    }
-    guard settings[.claude], let (id, request) = claude.appQuestion, !dismissedClaudeQuestions.contains(request.id) else {
-        claudeAppQuestion = nil
+    guard settings[.claude], let (id, request) = claude.readQuestion, !dismissedClaudeQuestions.contains(request.id),
+          heldClaudeQuestionAt[id].map({ now.timeIntervalSince($0) >= 10 }) ?? true else {
+        claudeReadQuestion = nil
         return
     }
-    guard claudeAppQuestion?.requestId != request.id else { return }
+    guard claudeReadQuestion?.requestId != request.id else { return }
     let notice = QuestionNotice(sessionId: id, label: claude.label(for: id), questions: request.questions, input: [:], receivedAt: now)
     notice.answerable = false
     notice.requestId = request.id
     notice.goTitle = goTitle(id)
-    claudeAppQuestion = notice
+    claudeReadQuestion = notice
 }
 
 func followCodexQuestion(now: Date) {
@@ -503,6 +527,100 @@ func followCodexQuestion(now: Date) {
     codexQuestion = notice
 }
 
+/// What waits on the user, by key: a permission request each, a question one per session (the
+/// hook's and the transcript's are the same question). nil until the first pass, which stays quiet.
+var chimed: Set<String>?
+/// The sessions waiting when the reminder was last set, and when it is due.
+var remindFor: Set<String> = []
+var remindAt: Date?
+
+/// The Mac's sounds and count for what waits on the user: 확인 필요 for each new request (a
+/// permission only while the notch is closed), again every 답변 대기 시 다시 알림 minutes while
+/// the same sessions wait and the notch is closed.
+func followAttention(now: Date) {
+    let asked = questions.items.map(\.notice) + [claudeReadQuestion, claudeWait, codexQuestion].compactMap { $0 }
+    let requests = permissions.items.map(\.notice)
+    if let chimed,
+       asked.contains(where: { !chimed.contains("q" + $0.sessionId) })
+        || (!pill.isOpen && requests.contains { !chimed.contains("p" + $0.id.uuidString) }) {
+        Sounds.play(.attention)
+    }
+    chimed = Set(requests.map { "p" + $0.id.uuidString } + asked.map { "q" + $0.sessionId })
+
+    var waiting = Set(requests.map(\.sessionId) + asked.map(\.sessionId))
+    if settings[.claude] { waiting.formUnion(claude.permissionSessions) }
+    pill.waitingCount = waiting.count
+    let minutes = settings.attentionReminderMinutes
+    if waiting != remindFor {
+        remindFor = waiting
+        remindAt = waiting.isEmpty || minutes == 0 ? nil : now.addingTimeInterval(Double(minutes * 60))
+    } else if let due = remindAt, now >= due {
+        if !pill.isOpen { Sounds.play(.attention) }
+        remindAt = minutes == 0 ? nil : now.addingTimeInterval(Double(minutes * 60))
+    }
+}
+
+/// The NEEDS YOU 카드 in the open notch: the request the dropdown would bring down.
+func followNeeds() {
+    guard pill.isOpen else {
+        pill.needs = nil
+        return
+    }
+    if let first = permissions.first {
+        pill.needs = .permission(first, go: goTitle(first.sessionId))
+    } else if let question = questions.first ?? claudeReadQuestion ?? claudeWait ?? codexQuestion {
+        pill.needs = .question(question)
+    } else if settings[.claude], let id = claude.permissionSessions.first {
+        pill.needs = .claudePrompt(sessionId: id, go: goTitle(id))
+    } else {
+        pill.needs = nil
+    }
+}
+
+func clickNeeds(_ hit: Pill.NeedsHit, now: Date) {
+    switch pill.needs {
+    case .claudePrompt(let id, _)?:
+        guard hit == .open || hit == .close else { break }
+        claude.dismissPermission(in: id)
+        if hit == .open {
+            pill.close()
+            if let window = SessionWindow.find(session: id) { SessionWindow.focus(window) }
+        }
+    case .permission(let notice, _)?:
+        guard hit == .open || hit == .close else { break }
+        // Claude's own prompt is where the answer goes now.
+        permissions.decide(notice.id, .terminal)
+        if hit == .open {
+            pill.close()
+            if let window = SessionWindow.find(session: notice.sessionId) { SessionWindow.focus(window) }
+        }
+    case .question(let notice)?:
+        switch hit {
+        case .close, .open:
+            questions.release(notice)
+            dismissWait(notice)
+            if hit == .open {
+                pill.close()
+                if let window = SessionWindow.find(session: notice.sessionId) { SessionWindow.focus(window) }
+            }
+        case .option(let index):
+            guard notice.advanceAt == nil, notice.questions.indices.contains(notice.step) else { break }
+            if notice.questions[notice.step].multiSelect {
+                notice.picks[notice.step, default: []].formSymmetricDifference([index])
+            } else {
+                notice.picks[notice.step] = [index]
+                notice.advanceAt = now.addingTimeInterval(0.35)
+            }
+        case .next:
+            guard notice.picks[notice.step]?.isEmpty == false else { break }
+            if notice.step < notice.questions.count - 1 { notice.step += 1 } else { answer(notice) }
+        }
+    case nil:
+        break
+    }
+    followNeeds()
+}
+
 /// The 권한 드롭다운 for the oldest request, else the 질문 드롭다운; when the last one goes, a Done
 /// that waited or the fold. The open notch shows none: they come down once it closes.
 func updateDropdown(now: Date) {
@@ -513,7 +631,7 @@ func updateDropdown(now: Date) {
         if pill.peekDown, case .done(let notice) = pill.peek { pendingDone = notice }
         pill.drop(.permission(first), now: now)
         peekFoldAt = nil
-    } else if let question = questions.first ?? claudeAppQuestion ?? claudeWait ?? codexQuestion {
+    } else if let question = questions.first ?? claudeReadQuestion ?? claudeWait ?? codexQuestion {
         if pill.peekDown, case .question(let shown) = pill.peek, shown === question { return }
         if pill.peekDown, case .done(let notice) = pill.peek { pendingDone = notice }
         pill.drop(.question(question), now: now)
@@ -543,8 +661,11 @@ while true {
     }
     let now = Date()
     track(now: now)
-    // A single pick has shown: the next question, or the answer.
-    if pill.peekDown, case .question(let notice) = pill.peek, let at = notice.advanceAt, now >= at {
+    // A single pick has shown, in the dropdown or the NEEDS YOU 카드: the next question, or the answer.
+    var advancing: QuestionNotice?
+    if pill.peekDown, case .question(let notice) = pill.peek { advancing = notice }
+    if pill.isOpen, case .question(let notice)? = pill.needs { advancing = notice }
+    if let notice = advancing, let at = notice.advanceAt, now >= at {
         notice.advanceAt = nil
         if notice.step < notice.questions.count - 1 {
             notice.step += 1
@@ -626,6 +747,7 @@ while true {
         } else {
             var cursor = POINT()
             GetCursorPos(&cursor)
+            if let hit = pill.needsHit(at: cursor) { clickNeeds(hit, now: now) }
             switch pill.headerButton(at: cursor) {
             case .settings?:
                 pill.close()
@@ -714,10 +836,11 @@ while true {
                 trace?.write(Data("\(ISO8601DateFormatter().string(from: result.started)) codex answer \(result.requestId.prefix(13)) sent \(result.sent) in \(String(format: "%.1f", result.finished.timeIntervalSince(result.started)))s, seen \(String(format: "%.1f", now.timeIntervalSince(result.finished)))s later\n".utf8))
             }
             followClaudeWait(now: now)
-            followClaudeAppQuestion(now: now)
+            followClaudeReadQuestion(now: now)
             followCodexQuestion(now: now)
             permissions.poll(now: now) { claude.toolLanded(in: $0.sessionId, tool: $0.toolName, since: $0.receivedAt) }
             updateDropdown(now: now)
+            followAttention(now: now)
             if settings[.claude], let done = claude.lastDone, done.turn.id != handledDone {
                 handledDone = done.turn.id
                 finished(done.turn, agent: .claude, now: now)
@@ -743,7 +866,8 @@ while true {
                        input.gemini.isWorking ? .gemini : nil].compactMap { $0 }
         if !glowing.isEmpty { pill.glowAgents = glowing }
         let rows = (settings[.claude] ? claude.rows : []) + (settings[.codex] ? codex.rows : []) + (settings[.gemini] ? gemini.rows : [])
-        pill.sessions = demo ? demoRows(input) : rows.sorted { $0.at > $1.at }.map(\.row)
+        pill.sessions = demo ? demoRows(input, now: now) : rows.sorted { $0.at > $1.at }.map(\.row)
+        followNeeds()
         pill.limits = demo ? demoLimits(now) : [
             settings[.claude] && settings[.claudeUsage] ? claudeUsage.limits(now: now) : nil,
             settings[.codex] && settings[.codexUsage] ? codex.limits(now: now) : nil,

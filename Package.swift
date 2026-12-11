@@ -14,6 +14,7 @@ let package = Package(
             linkerSettings: [
                 .linkedLibrary("user32"), .linkedLibrary("gdi32"), .linkedLibrary("dwmapi"),
                 .linkedLibrary("shell32"), .linkedLibrary("advapi32"), .linkedLibrary("bcrypt"),
+                .linkedLibrary("winmm"),
                 // No console window behind the pill.
                 .unsafeFlags(["-Xlinker", "/SUBSYSTEM:WINDOWS", "-Xlinker", "/ENTRY:mainCRTStartup"]),
             ]

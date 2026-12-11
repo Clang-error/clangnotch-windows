@@ -78,6 +78,8 @@ final class SettingsWindow {
         case display
         /// 쉬는 세션이 목록에 남는 시간 (`sessionKeepMinutes`).
         case sessionKeep
+        /// 답변 대기 시 다시 알림 (`attentionReminderMinutes`).
+        case reminder
 
         var names: [String] {
             switch self {
@@ -85,6 +87,8 @@ final class SettingsWindow {
             case .surface: return [L("리퀴드 글래스", "Liquid Glass"), L("틴트", "Tint")]
             case .display: return Self.displays.map(\.name)
             case .sessionKeep: return Self.keepMinutes.map { L("\($0)분", "\($0) min") }
+            case .reminder: return [L("안 함", "Never"), L("3분마다", "Every 3 min"), L("5분마다", "Every 5 min"),
+                                    L("10분마다", "Every 10 min")]
             }
         }
 
@@ -106,6 +110,7 @@ final class SettingsWindow {
         }
 
         private static let languages = ["system", "ko", "en"]
+        private static let reminderMinutes = [0, 3, 5, 10]
 
         var picked: Int {
             get {
@@ -114,6 +119,7 @@ final class SettingsWindow {
                 case .surface: return settings[.notchLiquidGlass] ? 0 : 1
                 case .display: return Self.displays.firstIndex { $0.id == settings.notchDisplay } ?? 0
                 case .sessionKeep: return Self.keepMinutes.firstIndex(of: settings.sessionKeepMinutes) ?? 0
+                case .reminder: return Self.reminderMinutes.firstIndex(of: settings.attentionReminderMinutes) ?? 2
                 }
             }
             nonmutating set {
@@ -126,6 +132,8 @@ final class SettingsWindow {
                 case .sessionKeep:
                     let list = Self.keepMinutes
                     if list.indices.contains(newValue) { settings.sessionKeepMinutes = list[newValue] }
+                case .reminder:
+                    if Self.reminderMinutes.indices.contains(newValue) { settings.attentionReminderMinutes = Self.reminderMinutes[newValue] }
                 }
             }
         }
@@ -348,6 +356,14 @@ final class SettingsWindow {
             return [
                 Section(rows: [Row(title: L("표시 언어", "Display language"), kind: .choice(.language))]),
                 Section(header: L("시작", "Startup"), rows: [Row(title: L("로그인 시 실행", "Launch at login"), kind: .login)]),
+                Section(header: L("소리", "Sound"), rows: [
+                    Row(title: L("효과음", "Sounds"),
+                        caption: L("질문, 권한 요청이 오면 확인 필요 소리, 세션이 끝나면 완료 소리.",
+                                   "A chime when a question or a permission request comes, another when a session finishes."),
+                        kind: .toggle(.sounds)),
+                    Row(title: L("답변 대기 시 다시 알림", "Remind while waiting"), kind: .choice(.reminder)),
+                    Row(title: L("화면 잠금 시 소리 끄기", "Mute while the screen is locked"), kind: .toggle(.muteWhenLocked)),
+                ]),
                 Section(header: L("업데이트", "Updates"), rows: [
                     Row(title: L("업데이트 자동으로 받기", "Download updates automatically"),
                         caption: L("새 버전을 받아 두고 정보와 트레이 메뉴에 표시.", "Downloads a new version and shows it in About and the tray menu."),

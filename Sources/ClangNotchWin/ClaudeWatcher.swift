@@ -1,4 +1,5 @@
 import Foundation
+import WinSDK
 
 /// The Windows side of the Mac app's ClaudeCodeManager, cut to what the pill needs: finds the
 /// transcripts written lately, reads their new lines through the shared `ClaudeLine` and
@@ -6,9 +7,12 @@ import Foundation
 final class ClaudeWatcher {
     private struct Watched {
         let file: URL
+        /// Beside the transcript as listed: a `\\?\` folder lists nothing.
+        let subagentFolder: URL
         let tail: SessionFileTail
         var reader = ClaudeTurnReader()
         var state = ClaudeCodeState()
+        var subagents: [ClaudeSubagent] = []
     }
 
     /// Sessions written within 쉬는 세션이 목록에 남는 시간 are listed in the open notch, Codex's
@@ -31,6 +35,7 @@ final class ClaudeWatcher {
         if now.timeIntervalSince(lastScan) >= 3 {
             lastScan = now
             scan(now: now)
+            refreshSubagents()
         }
         for id in Array(sessions.keys) { readNew(id, now: now) }
         settle(now: now)
@@ -86,6 +91,22 @@ final class ClaudeWatcher {
 
     var needsPermission: Bool { sessions.values.contains { $0.state.needsPermission } }
 
+    /// The sessions with Claude's own permission prompt up (Needs OK).
+    var permissionSessions: [String] { sessions.keys.filter { sessions[$0]?.state.needsPermission == true } }
+
+    /// ✕ on the NEEDS YOU 카드's permission prompt: it goes until the hook tells of another.
+    func dismissPermission(in id: String) {
+        sessions[id]?.state.needsPermission = false
+    }
+
+    /// ✕ or the way to the session on a question: it stops waiting here, as the Mac's
+    /// `dismissInputRequest`. Returns the requests it took.
+    func dismissQuestions(in id: String) -> [String] {
+        let taken = sessions[id]?.state.pendingInputRequests.filter { !$0.questions.isEmpty && !$0.isWrapUp }.map(\.id) ?? []
+        sessions[id]?.state.pendingInputRequests.removeAll { !$0.questions.isEmpty && !$0.isWrapUp }
+        return taken
+    }
+
     /// ✕ on the wait: it goes until the hook tells of another.
     func dismissWait(_ requestId: String, in id: String) {
         sessions[id]?.state.pendingInputRequests.removeAll { $0.id == requestId && $0.questions.isEmpty }
@@ -98,11 +119,11 @@ final class ClaudeWatcher {
         }.first
     }
 
-    /// A question the Claude app asks in its own window, read from its session: no hook holds it.
-    var appQuestion: (id: String, request: ClaudeInputRequest)? {
+    /// A question read from its session: the Claude app's, which no hook holds, or one whose hook
+    /// let it go (its time ran out) and which Claude's own picker still asks.
+    var readQuestion: (id: String, request: ClaudeInputRequest)? {
         sessions.lazy.compactMap { id, session in
-            guard session.state.entrypoint == .desktop else { return nil }
-            return session.state.pendingInputRequests.first { !$0.questions.isEmpty && !$0.isWrapUp }.map { (id, $0) }
+            session.state.pendingInputRequests.first { !$0.questions.isEmpty && !$0.isWrapUp }.map { (id, $0) }
         }.first
     }
 
@@ -128,7 +149,8 @@ final class ClaudeWatcher {
                 activity = (state.title ?? said ?? "").split(separator: "\n").first.map(String.init) ?? ""
             }
             return (SessionRow(id: id, agent: .claude, name: folder, model: ModelName.short(state.model),
-                               app: Self.appName(state.entrypoint), activity: activity, working: state.isActive),
+                               app: Self.appName(state.entrypoint), activity: activity, working: state.isActive,
+                               subagents: session.subagents),
                     state.lastUpdateTime ?? .distantPast)
         }
     }
@@ -151,16 +173,70 @@ final class ClaudeWatcher {
         for project in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
             let files = (try? fm.contentsOfDirectory(at: project, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
             for listed in files where listed.pathExtension == "jsonl" {
-                let file = Self.reachable(listed)
-                guard let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                guard let modified = try? Self.reachable(listed).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                       now.timeIntervalSince(modified) < Self.listedFor else { continue }
-                recent[file.deletingPathExtension().lastPathComponent] = file
+                recent[listed.deletingPathExtension().lastPathComponent] = listed
             }
         }
-        for (id, file) in recent where sessions[id] == nil { watch(id, file: file, now: now) }
+        for (id, listed) in recent where sessions[id] == nil { watch(id, listed: listed, now: now) }
         for (id, session) in sessions where recent[id] == nil && !session.state.isActive {
             sessions[id] = nil
         }
+    }
+
+    // MARK: Subagents
+
+    /// The Mac's limit: a subagent silent this long was stopped (it never gets `finished`).
+    private static let subagentQuietLimit: TimeInterval = 660
+
+    /// Each session's unfinished subagents, as the Mac reads them. One the session waits on runs
+    /// only as long as its Agent call, and none run once the session's process is idle or gone:
+    /// an interrupted subagent stays unfinished for good.
+    private func refreshSubagents() {
+        var registry: Set<String>??
+        for (id, session) in sessions {
+            var running = ClaudeSubagents.unfinished(in: session.subagentFolder, quietLimit: Self.subagentQuietLimit,
+                                                     reach: Self.reachable)
+                .filter { subagent in
+                    subagent.awaitedToolUseId.map { call in session.state.activeTools.contains { $0.id == call } } ?? true
+                }
+            if !running.isEmpty {
+                if registry == nil { registry = Self.workingConversations() }
+                // The registry can't be read this moment: leave this session as it is.
+                guard let working = registry ?? nil else { continue }
+                if !working.contains(id) { running = [] }
+            }
+            if running != session.subagents { sessions[id]?.subagents = running }
+        }
+    }
+
+    /// Conversations whose Claude Code process is running a turn, from its record in
+    /// `~/.claude/sessions`; nil while a live process's record is caught mid-rewrite.
+    private static func workingConversations() -> Set<String>? {
+        let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude")
+            .appendingPathComponent("sessions")
+        guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return nil }
+        var working = Set<String>()
+        for file in files where file.pathExtension == "json" {
+            guard let filePid = Int(file.deletingPathExtension().lastPathComponent) else { continue }
+            guard let data = try? Data(contentsOf: file),
+                  let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let pid = record["pid"] as? Int else {
+                if running(filePid) { return nil }
+                continue
+            }
+            guard let id = record["sessionId"] as? String, running(pid) else { continue }
+            let status = record["status"] as? String
+            if status != "idle", status != "shell" { working.insert(id) }
+        }
+        return working
+    }
+
+    private static func running(_ pid: Int) -> Bool {
+        guard let process = OpenProcess(DWORD(PROCESS_QUERY_LIMITED_INFORMATION), false, DWORD(pid)) else { return false }
+        defer { CloseHandle(process) }
+        var code: DWORD = 0
+        return GetExitCodeProcess(process, &code) && code == 259 /* STILL_ACTIVE */
     }
 
     /// A path past Windows' 260 characters (the Claude app's scratch folders make them) is listed,
@@ -174,17 +250,18 @@ final class ClaudeWatcher {
     /// The transcript's last lines are read back as history, then the tail carries on from its end.
     /// One made while the app runs is read whole as it comes: its first prompt can already sit
     /// behind the request blob (the whole system prompt) Claude Code writes at its first request.
-    private func watch(_ id: String, file: URL, now: Date) {
+    private func watch(_ id: String, listed: URL, now: Date) {
+        let file = Self.reachable(listed), subagents = listed.deletingPathExtension().appendingPathComponent("subagents")
         guard let handle = try? FileHandle(forReadingFrom: file) else { return }
         if let made = try? file.resourceValues(forKeys: [.creationDateKey]).creationDate, made > started {
-            sessions[id] = Watched(file: file, tail: SessionFileTail(handle: handle, position: 0,
+            sessions[id] = Watched(file: file, subagentFolder: subagents, tail: SessionFileTail(handle: handle, position: 0,
                                                                      buffer: JSONLLineBuffer(), label: "claude." + id))
             readNew(id, now: now)
             return
         }
         let end = handle.seekToEndOfFile()
         let history = SessionFileTail.lastLines(of: file, before: end, bytes: Self.historyTailBytes, keep: 50)
-        var session = Watched(file: file, tail: SessionFileTail(handle: handle, position: end,
+        var session = Watched(file: file, subagentFolder: subagents, tail: SessionFileTail(handle: handle, position: end,
                                                                  buffer: history?.unfinished ?? JSONLLineBuffer(),
                                                                  label: "claude." + id))
         for line in history?.lines ?? [] where !line.isEmpty {

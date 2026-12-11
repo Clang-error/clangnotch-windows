@@ -7,6 +7,7 @@ enum Setting: String, CaseIterable {
     case codex, codexUsage, codexAnswers
     case gemini, geminiUsage
     case keepInFullScreen, notchLiquidGlass
+    case sounds, muteWhenLocked
     case allowFlagged, allowUnread
     case checkForUpdates
 
@@ -57,6 +58,15 @@ final class SettingsStore {
         get { min(240, max(1, values["sessionKeepMinutes"] as? Int ?? 5)) }
         set {
             values["sessionKeepMinutes"] = min(240, max(1, newValue))
+            save()
+        }
+    }
+
+    /// 답변 대기 시 다시 알림, in minutes, 0 for never: the Mac's `attentionReminderMinutes`, 5 by default.
+    var attentionReminderMinutes: Int {
+        get { values["attentionReminderMinutes"] as? Int ?? 5 }
+        set {
+            values["attentionReminderMinutes"] = newValue
             save()
         }
     }
