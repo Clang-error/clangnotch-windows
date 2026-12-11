@@ -163,6 +163,7 @@ func wingInput(now: Date) -> ClosedWingInput {
         input.gemini.iconCount = 1
         input.gemini.turnStart = state.turnStartTime
     }
+    input.needsPermission = settings[.claude] && claude.needsPermission
     if let at = doneFlashAt, now.timeIntervalSince(at) < 3 { input.done = doneFlashAgent }
     return input
 }
@@ -281,7 +282,7 @@ if !demo {
 
 /// Our hook entries are in the agents' settings only while their switches are on.
 func hooksFollowSettings() {
-    do { try settings[.claude] && settings[.claudeHooks] ? ClaudeHooks.install() : ClaudeHooks.remove() } catch {
+    do { try ClaudeHooks.sync(permission: settings[.claude] && settings[.claudeHooks], notification: settings[.claude]) } catch {
         trace?.write(Data("hook update failed: \(error)\n".utf8))
     }
     do { try settings[.gemini] ? gemini.installHooks() : gemini.removeHooks() } catch {
@@ -399,6 +400,28 @@ func followTyping(now: Date) {
     }
 }
 
+/// ✕ or the way to the session: a question read from a session stays away.
+func dismissWait(_ notice: QuestionNotice) {
+    if notice === claudeWait { claude.dismissWait(notice.requestId, in: notice.sessionId); claudeWait = nil }
+    if notice.agent == .codex { dismissedCodexQuestions.insert(notice.requestId); codexQuestion = nil }
+}
+
+/// A wait Claude's Notification hook told of (an MCP form, a background agent): the 질문 드롭다운
+/// with nothing to pick, only the way to the session.
+var claudeWait: QuestionNotice?
+func followClaudeWait(now: Date) {
+    guard settings[.claude], let (id, request) = claude.inputWait else {
+        claudeWait = nil
+        return
+    }
+    guard claudeWait?.sessionId != id || claudeWait?.requestId != request.id else { return }
+    let notice = QuestionNotice(sessionId: id, label: claude.label(for: id), questions: [], input: [:], receivedAt: now)
+    notice.answerable = false
+    notice.requestId = request.id
+    notice.goTitle = goTitle(id)
+    claudeWait = notice
+}
+
 func followCodexQuestion(now: Date) {
     guard settings[.codex], let (id, request) = codex.question, !request.questions.isEmpty,
           !dismissedCodexQuestions.contains(request.id) else {
@@ -426,7 +449,7 @@ func updateDropdown(now: Date) {
         if pill.peekDown, case .done(let notice) = pill.peek { pendingDone = notice }
         pill.drop(.permission(first), now: now)
         peekFoldAt = nil
-    } else if let question = questions.first ?? codexQuestion {
+    } else if let question = questions.first ?? claudeWait ?? codexQuestion {
         if pill.peekDown, case .question(let shown) = pill.peek, shown === question { return }
         if pill.peekDown, case .done(let notice) = pill.peek { pendingDone = notice }
         pill.drop(.question(question), now: now)
@@ -501,10 +524,10 @@ while true {
                 switch hit {
                 case .close:
                     questions.release(notice)
-                    if notice.agent == .codex { dismissedCodexQuestions.insert(notice.requestId); codexQuestion = nil }
+                    dismissWait(notice)
                 case .terminal:
                     questions.release(notice)
-                    if notice.agent == .codex { dismissedCodexQuestions.insert(notice.requestId); codexQuestion = nil }
+                    dismissWait(notice)
                     if let window = SessionWindow.find(session: notice.sessionId) { SessionWindow.focus(window) }
                 case .back:
                     notice.step = max(0, notice.step - 1)
@@ -582,6 +605,7 @@ while true {
                 gemini.poll(now: now)
                 if settings[.geminiUsage] { geminiLimits.poll(now: now) }
             }
+            for body in hookServer.takeClaude() where settings[.claude] { claude.notify(body, now: now) }
             for held in hookServer.take() {
                 // One sent before its hook came out: the terminal asks.
                 guard settings[.claude], settings[.claudeHooks] else {
@@ -606,6 +630,7 @@ while true {
                 }
                 trace?.write(Data("\(ISO8601DateFormatter().string(from: result.started)) codex answer \(result.requestId.prefix(13)) sent \(result.sent) in \(String(format: "%.1f", result.finished.timeIntervalSince(result.started)))s, seen \(String(format: "%.1f", now.timeIntervalSince(result.finished)))s later\n".utf8))
             }
+            followClaudeWait(now: now)
             followCodexQuestion(now: now)
             permissions.poll(now: now) { claude.toolLanded(in: $0.sessionId, tool: $0.toolName, since: $0.receivedAt) }
             updateDropdown(now: now)

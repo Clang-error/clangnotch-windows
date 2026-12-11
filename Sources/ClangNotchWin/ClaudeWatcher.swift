@@ -60,6 +60,43 @@ final class ClaudeWatcher {
         sessions[id]?.state.pendingInputRequests.contains { !$0.isWrapUp } == true
     }
 
+    /// Claude's `Notification` hook, as the Mac's `handleNotificationHook` takes it: a permission prompt
+    /// shows Needs OK in the wings; an MCP form or a background agent's wait comes down as a 질문 드롭다운
+    /// with nothing to pick. `idle_prompt` isn't asked for: every finished session would sit there.
+    static let attentionTypes = ["elicitation_dialog", "elicitation_url_dialog", "agent_needs_input", "permission_prompt"]
+
+    func notify(_ body: Data, now: Date) {
+        guard let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+              let path = json["transcript_path"] as? String, let type = json["notification_type"] as? String,
+              Self.attentionTypes.contains(type) else { return }
+        let id = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+        // A new session's first prompt can beat the scan.
+        if sessions[id] == nil { scan(now: now) }
+        readNew(id, now: now)
+        guard var session = sessions[id], !session.state.isAwaitingInput else { return }
+        if type == "permission_prompt" {
+            session.state.needsPermission = true
+        } else {
+            session.state.pendingInputRequests.append(
+                ClaudeInputRequest(id: session.state.activeTools.first?.id ?? "notification", input: nil))
+        }
+        sessions[id] = session
+    }
+
+    var needsPermission: Bool { sessions.values.contains { $0.state.needsPermission } }
+
+    /// ✕ on the wait: it goes until the hook tells of another.
+    func dismissWait(_ requestId: String, in id: String) {
+        sessions[id]?.state.pendingInputRequests.removeAll { $0.id == requestId && $0.questions.isEmpty }
+    }
+
+    /// A wait the Notification hook told of, answered in Claude's own window.
+    var inputWait: (id: String, request: ClaudeInputRequest)? {
+        sessions.lazy.compactMap { id, session in
+            session.state.pendingInputRequests.first { $0.questions.isEmpty && !$0.isWrapUp }.map { (id, $0) }
+        }.first
+    }
+
     /// The tool finished in the transcript since then: Claude's own prompt was answered.
     func toolLanded(in id: String, tool: String, since: Date) -> Bool {
         sessions[id]?.state.recentTools.contains { $0.toolName == tool && ($0.endTime ?? .distantPast) >= since } == true

@@ -69,65 +69,73 @@ final class PermissionQueue {
     }
 }
 
-/// Claude Code's `PermissionRequest` hook into `~/.claude/settings.json`: curl run directly, no
-/// shell (Git Bash may not be there and PowerShell would mangle the input), posting the request to
-/// the socket and printing the answer. With the app not running curl fails at once and Claude asks
-/// in its own prompt. The marker header tells our hook from the user's.
+/// Claude Code's hooks into `~/.claude/settings.json`: curl run directly, no shell (Git Bash may not
+/// be there and PowerShell would mangle the input), posting to the socket. `PermissionRequest` waits
+/// for the answer and prints it; with the app not running curl fails at once and Claude asks in its own
+/// prompt. `Notification` only tells of a wait (`ClaudeWatcher.notify`). A marker header tells our
+/// hooks from the user's.
 enum ClaudeHooks {
     static let marker = "X-ClangNotch: PermissionRequest"
-    static let event = "PermissionRequest"
+    static let notificationMarker = "X-ClangNotch: Notification"
 
     private static var file: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude").appendingPathComponent("settings.json")
     }
 
-    private static var handler: [String: Any] {
+    private static func handler(route: String, marker: String, maxTime: Int) -> [String: Any] {
         [
             "type": "command",
             "command": "curl.exe",
-            "args": ["-s", "--unix-socket", HookServer.path, "--connect-timeout", "0.2", "--max-time", "600",
-                     "-X", "POST", "http://localhost/permission-hook", "-H", "Content-Type: application/json",
+            "args": ["-s", "--unix-socket", HookServer.path, "--connect-timeout", "0.2", "--max-time", String(maxTime),
+                     "-X", "POST", "http://localhost/\(route)", "-H", "Content-Type: application/json",
                      "-H", marker, "--data-binary", "@-"],
-            "timeout": 605,
+            "timeout": maxTime + 5,
         ]
     }
 
-    private static func isOurs(_ handler: [String: Any]) -> Bool {
+    private static func isOurs(_ handler: [String: Any], _ marker: String) -> Bool {
         (handler["args"] as? [String])?.contains(marker) == true
     }
 
-    static func install() throws {
-        try update { groups in
+    /// Each hook in when its switch is on, out when off.
+    static func sync(permission: Bool, notification: Bool) throws {
+        try set("PermissionRequest", marker: marker, group: permission
+            ? ["hooks": [handler(route: "permission-hook", marker: marker, maxTime: 600)]] : nil)
+        // The matcher keeps Claude from running it for the other notification types.
+        try set("Notification", marker: notificationMarker, group: notification
+            ? ["matcher": ClaudeWatcher.attentionTypes.sorted().joined(separator: "|"),
+               "hooks": [handler(route: "claude-hook", marker: notificationMarker, maxTime: 1)]] : nil)
+    }
+
+    static func remove() throws { try sync(permission: false, notification: false) }
+
+    /// Ours is put in place where it is, or added as `group`; without one it goes, with a group it
+    /// leaves empty. The user's hooks stay.
+    private static func set(_ event: String, marker: String, group: [String: Any]?) throws {
+        guard group != nil || FileManager.default.fileExists(atPath: file.path) else { return }
+        try update(event) { groups in
             var found = false
-            for index in groups.indices {
-                var handlers = groups[index]["hooks"] as? [[String: Any]] ?? []
-                for at in handlers.indices where isOurs(handlers[at]) {
+            groups = groups.compactMap { existing in
+                let handlers = existing["hooks"] as? [[String: Any]] ?? []
+                guard handlers.contains(where: { isOurs($0, marker) }) else { return existing }
+                var changed = existing
+                if let group, !found {
                     found = true
-                    handlers[at] = handler
+                    let ours = (group["hooks"] as? [[String: Any]] ?? [])[0]
+                    changed["hooks"] = handlers.map { isOurs($0, marker) ? ours : $0 }
+                    if let matcher = group["matcher"] { changed["matcher"] = matcher }
+                    return changed
                 }
-                groups[index]["hooks"] = handlers
-            }
-            if !found { groups.append(["hooks": [handler]]) }
-        }
-    }
-
-    /// Ours goes, with a group it leaves empty; the user's hooks stay.
-    static func remove() throws {
-        guard FileManager.default.fileExists(atPath: file.path) else { return }
-        try update { groups in
-            groups = groups.compactMap { group in
-                let handlers = group["hooks"] as? [[String: Any]] ?? []
-                let kept = handlers.filter { !isOurs($0) }
-                guard kept.count != handlers.count else { return group }
+                let kept = handlers.filter { !isOurs($0, marker) }
                 guard !kept.isEmpty else { return nil }
-                var group = group
-                group["hooks"] = kept
-                return group
+                changed["hooks"] = kept
+                return changed
             }
+            if let group, !found { groups.append(group) }
         }
     }
 
-    private static func update(_ change: (inout [[String: Any]]) -> Void) throws {
+    private static func update(_ event: String, _ change: (inout [[String: Any]]) -> Void) throws {
         let existing = FileManager.default.fileExists(atPath: file.path) ? try Data(contentsOf: file) : nil
         var settings: [String: Any] = [:]
         if let existing {

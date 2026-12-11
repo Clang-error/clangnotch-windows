@@ -6,7 +6,8 @@ import WinSDK
 /// at a time with its options; a single pick goes on by itself, a multi-select one with 다음 or 보내기. A Claude
 /// question ends with 직접 입력, an answer typed in the row (`AnswerField`). A Codex app question is answered the same way when 노치에서
 /// 답하기 is on; otherwise it is only shown, as the Mac shows one it can't answer: every question with its
-/// options as a list, and the way to Codex.
+/// options as a list, and the way to Codex. A wait with no questions (Claude's Notification hook) says
+/// where to look and gives the way there.
 extension Pill {
     private static let orange = (255.0, 149.0, 0.0)
     private static let claude = (230.0, 102.0, 25.0)
@@ -88,8 +89,9 @@ extension Pill {
     /// Sized once for the tallest question, and no taller than the open notch at its most.
     func questionHeight(_ notice: QuestionNotice) -> Double {
         if !notice.answerable {
-            let body = notice.questions.indices.map { listedHeight(notice, $0) }.reduce(0, +)
-                + Double(max(0, notice.questions.count - 1)) * (10 + 1 + 10)
+            let body = notice.questions.isEmpty ? Self.questionLine
+                : notice.questions.indices.map { listedHeight(notice, $0) }.reduce(0, +)
+                    + Double(max(0, notice.questions.count - 1)) * (10 + 1 + 10)
             return min(questionTop(notice) + body + 10 + Self.footerHeight + 12, Self.openHeight(rows: Self.maxRows, limits: 0))
         }
         let tallest = zip(notice.questions, layouts(notice)).map { blockHeight($0, $1, custom: notice.allowsCustom) }.max() ?? 0
@@ -186,7 +188,6 @@ extension Pill {
     func drawQuestion(_ notice: QuestionNotice, alpha: Double, now: Date) {
         let goTitle = notice.goTitle
         let age = now.timeIntervalSince(peekShownAt)
-        let question = notice.questions[notice.step], layout = layouts(notice)[notice.step]
         let width = questionRight - questionLeft
 
         // The agent and 질문 beside the notch; ✕ leaves it to the agent's own picker.
@@ -221,6 +222,7 @@ extension Pill {
             opacity = 1
             return
         }
+        let question = notice.questions[notice.step], layout = layouts(notice)[notice.step]
 
         // The question.
         var y = questionTop(notice)
@@ -283,6 +285,11 @@ extension Pill {
     private func drawListed(_ notice: QuestionNotice, alpha: Double) {
         let width = questionRight - questionLeft, limit = footerTop(notice) - 10, accent = Self.accent(notice)
         var y = questionTop(notice)
+        let name = notice.agent == .codex ? "Codex" : "Claude"
+        if notice.questions.isEmpty {
+            text(L("\(name)에서 확인", "See \(name)"), .ui(nil), size: 11, x: questionLeft, clip: width, y: y + Self.questionLine / 2,
+                 rgb: Pill.white, alpha: 0.7)
+        }
         for (index, question) in notice.questions.enumerated() {
             let layout = layouts(notice)[index]
             if index > 0 {
@@ -322,9 +329,10 @@ extension Pill {
 
         opacity = alpha
         let mid = footerTop(notice) + Self.footerHeight / 2
-        let name = notice.agent == .codex ? "Codex" : "Claude"
-        text(L("\(name)에서 답하기", "Answer in \(name)"), .ui(nil), size: 11.5, x: questionLeft, clip: width / 2, y: mid,
-             rgb: Pill.white, alpha: 0.4)
+        if !notice.questions.isEmpty {
+            text(L("\(name)에서 답하기", "Answer in \(name)"), .ui(nil), size: 11.5, x: questionLeft, clip: width / 2, y: mid,
+                 rgb: Pill.white, alpha: 0.4)
+        }
         let go = goBox(notice, title: notice.goTitle)
         roundRect(go.x, go.y, go.w, go.h, radius: 10, fill: (Pill.white, hovering(go) ? 0.18 : 0.12), stroke: nil)
         terminalGlyph(x: go.x + 14, y: mid)
