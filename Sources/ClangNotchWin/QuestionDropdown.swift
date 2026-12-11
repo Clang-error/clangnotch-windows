@@ -158,8 +158,12 @@ extension Pill {
 
     private static var sendHint: String { L("↩ 보내기", "↩ Send") }
 
-    /// The row's fill over the black body, for the text box to match.
+    /// The row's fill, for the text box to match: on glass what the row shows along the box's top,
+    /// where the text doesn't reach.
     func customFieldColor(_ notice: QuestionNotice) -> (UInt8, UInt8, UInt8) {
+        if glassAmount > 0, let frame = customFieldFrame(notice) {
+            return shown(left: Int(frame.left) - windowLeft, right: Int(frame.right) - windowLeft, top: Int(frame.top), rows: 2)
+        }
         guard notice.picks[notice.step]?.contains(QuestionNotice.custom) == true else { return (15, 15, 15) }
         let color = Self.pick(notice)
         return (UInt8(color.0 * 0.2), UInt8(color.1 * 0.2), UInt8(color.2 * 0.2))
@@ -398,10 +402,7 @@ extension Pill {
     /// One option: its row, its circle or box, the label and the description.
     private func drawOption(_ index: Int, in box: (x: Double, y: Double, w: Double, h: Double), question: AgentInputQuestion,
                             layout: QuestionLayout, picked on: Bool, color: (Double, Double, Double)) {
-        let over = hovering(box)
-        roundRect(box.x, box.y, box.w, box.h, radius: 10 * k,
-                  fill: on ? (color, 0.2) : (Pill.white, over ? 0.1 : 0.06),
-                  stroke: on ? (color, 0.7) : nil)
+        slab(box, picked: on, over: hovering(box), color: color, stroke: on ? (color, 0.7) : nil)
         let option = layout.options[index]
         var line = box.y + 8 * k + labelLine / 2
         mark(x: box.x + 12 * k, y: line, multiSelect: question.multiSelect, picked: on, color: color)
@@ -422,9 +423,7 @@ extension Pill {
     private func drawCustom(_ notice: QuestionNotice, in box: (x: Double, y: Double, w: Double, h: Double),
                             multiSelect: Bool, picked on: Bool) {
         let color = Self.pick(notice), editing = notice.editing == notice.step
-        roundRect(box.x, box.y, box.w, box.h, radius: 10 * k,
-                  fill: on ? (color, 0.2) : (Pill.white, hovering(box) && !editing ? 0.1 : 0.06),
-                  stroke: on || editing ? (color, 0.7) : nil)
+        slab(box, picked: on, over: hovering(box) && !editing, color: color, stroke: on || editing ? (color, 0.7) : nil)
         let mid = box.y + box.h / 2
         if on {
             mark(x: box.x + 12 * k, y: mid, multiSelect: multiSelect, picked: true, color: color)
@@ -440,6 +439,16 @@ extension Pill {
             text(typed.isEmpty ? L("직접 입력…", "Type an answer…") : typed, .ui(.medium), size: 13 * k, x: field.x,
                  clip: box.x + box.w - 12 * k - field.x, y: mid, rgb: Pill.white, alpha: typed.isEmpty ? 0.5 : 1)
         }
+    }
+
+    /// A choice's row, the Mac's `notchPiece(slab: true)`: on black a faint white fill, on 리퀴드
+    /// 글래스 a dark slab the text reads on, the pick's colour laid in when picked.
+    private func slab(_ box: (x: Double, y: Double, w: Double, h: Double), picked on: Bool, over: Bool,
+                      color: (Double, Double, Double), stroke: ((Double, Double, Double), Double)?) {
+        let glass = glassAmount, radius = 10 * k
+        if glass > 0 { roundRect(box.x, box.y, box.w, box.h, radius: radius, fill: ((0, 0, 0), 0.45 * glass), stroke: nil) }
+        let fill: ((Double, Double, Double), Double) = on ? (color, glass > 0 ? 0.25 : 0.2) : (Pill.white, (over ? 0.1 : 0.06) * (1 - glass) + (over ? 0.05 : 0) * glass)
+        roundRect(box.x, box.y, box.w, box.h, radius: radius, fill: fill, stroke: stroke)
     }
 
     /// The Mac's `CornerResizeHandle`: a white arc along the corner, its ends trimmed, brighter under

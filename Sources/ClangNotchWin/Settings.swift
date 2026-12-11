@@ -6,7 +6,7 @@ enum Setting: String, CaseIterable {
     case claude, claudeUsage, claudeHooks
     case codex, codexUsage, codexAnswers
     case gemini, geminiUsage
-    case keepInFullScreen
+    case keepInFullScreen, notchLiquidGlass
     case allowFlagged, allowUnread
 
     var defaultValue: Bool {

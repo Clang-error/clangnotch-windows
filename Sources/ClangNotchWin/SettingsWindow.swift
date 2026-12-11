@@ -34,8 +34,8 @@ final class SettingsWindow {
     private enum Kind {
         case toggle(Setting)
         case login
-        /// 표시 언어: the chosen one, which opens a menu of the three.
-        case language
+        /// A choice (표시 언어, 바탕): the chosen one, which opens a menu of them all.
+        case choice(Choice)
         /// The agent's name, what it has now, and its switch.
         case identity(ClosedWingAgent, Setting)
     }
@@ -58,17 +58,39 @@ final class SettingsWindow {
         case page(Page)
         case toggle(Setting)
         case login
-        case language
+        case choice(Choice)
         case minimize, close
     }
 
-    private static let languages = ["system", "ko", "en"]
+    /// A setting picked from a menu, as the Mac's pickers.
+    enum Choice: Equatable {
+        /// 표시 언어: the Mac's `settingsLanguage` values.
+        case language
+        /// 바탕: 리퀴드 글래스 or 틴트 (`notchLiquidGlass`).
+        case surface
 
-    private static func languageName(_ code: String) -> String {
-        switch code {
-        case "ko": return "한국어"
-        case "en": return "English"
-        default: return L("시스템 언어를 따름", "Follow system")
+        var names: [String] {
+            switch self {
+            case .language: return [L("시스템 언어를 따름", "Follow system"), "한국어", "English"]
+            case .surface: return [L("리퀴드 글래스", "Liquid Glass"), L("틴트", "Tint")]
+            }
+        }
+
+        private static let languages = ["system", "ko", "en"]
+
+        var picked: Int {
+            get {
+                switch self {
+                case .language: return Self.languages.firstIndex(of: settings.language) ?? 0
+                case .surface: return settings[.notchLiquidGlass] ? 0 : 1
+                }
+            }
+            nonmutating set {
+                switch self {
+                case .language: settings.language = Self.languages[newValue]
+                case .surface: settings[.notchLiquidGlass] = newValue == 0
+                }
+            }
         }
     }
 
@@ -205,7 +227,7 @@ final class SettingsWindow {
             if let action = action(at: local(lParam, screen: false)) { perform(action) }
             return 0
         case UINT(WM_COMMAND):
-            pickedLanguage(Int(wParam & 0xFFFF))
+            picked(Int(wParam & 0xFFFF))
             return 0
         case UINT(WM_KEYDOWN) where wParam == WPARAM(VK_ESCAPE):
             perform(.close)
@@ -245,7 +267,7 @@ final class SettingsWindow {
             settings[setting].toggle()
             changed(setting)
         case .login: LoginItem.set(!LoginItem.isOn)
-        case .language: pickLanguage()
+        case .choice(let choice): pick(choice)
         case .minimize: ShowWindow(hwnd, SW_MINIMIZE)
         case .close: DestroyWindow(hwnd)
         }
@@ -253,12 +275,13 @@ final class SettingsWindow {
     }
 
     /// The menu Windows draws for a choice, under the chosen value and lined up with its right edge.
-    private func pickLanguage() {
-        guard let box = languageBox, let menu = CreatePopupMenu() else { return }
+    private func pick(_ choice: Choice) {
+        guard let box = choiceBoxes.last(where: { $0.choice == choice })?.box, let menu = CreatePopupMenu() else { return }
         defer { DestroyMenu(menu) }
-        for (index, code) in Self.languages.enumerated() {
-            let checked = code == settings.language ? MF_CHECKED : MF_UNCHECKED
-            AppendMenuW(menu, UINT(MF_STRING | checked), UINT_PTR(index + 1), Array(Self.languageName(code).utf16) + [0])
+        opened = choice
+        for (index, name) in choice.names.enumerated() {
+            let checked = index == choice.picked ? MF_CHECKED : MF_UNCHECKED
+            AppendMenuW(menu, UINT(MF_STRING | checked), UINT_PTR(index + 1), Array(name.utf16) + [0])
         }
         var point = POINT(x: LONG(((box.x + box.w) * canvas.scale).rounded()), y: LONG(((box.y + box.h + 4) * canvas.scale).rounded()))
         ClientToScreen(hwnd, &point)
@@ -266,10 +289,13 @@ final class SettingsWindow {
         TrackPopupMenu(menu, UINT(TPM_RIGHTALIGN), point.x, point.y, 0, hwnd, nil)
     }
 
-    private func pickedLanguage(_ id: Int) {
-        guard Self.languages.indices.contains(id - 1) else { return }
-        settings.language = Self.languages[id - 1]
-        SetWindowTextW(hwnd, Array(Self.title.utf16) + [0])
+    /// The choice whose menu is open.
+    private var opened: Choice?
+
+    private func picked(_ id: Int) {
+        guard let choice = opened, choice.names.indices.contains(id - 1) else { return }
+        choice.picked = id - 1
+        if choice == .language { SetWindowTextW(hwnd, Array(Self.title.utf16) + [0]) }
         InvalidateRect(hwnd, nil, false)
     }
 
@@ -279,11 +305,12 @@ final class SettingsWindow {
         switch page {
         case .general:
             return [
-                Section(rows: [Row(title: L("표시 언어", "Display language"), kind: .language)]),
+                Section(rows: [Row(title: L("표시 언어", "Display language"), kind: .choice(.language))]),
                 Section(header: L("시작", "Startup"), rows: [Row(title: L("로그인 시 실행", "Launch at login"), kind: .login)]),
             ]
         case .notch:
-            return [Section(header: L("열기", "Opening"), rows: [
+            return [Section(rows: [Row(title: L("바탕", "Surface"), kind: .choice(.surface))]),
+                    Section(header: L("열기", "Opening"), rows: [
                 Row(title: L("전체 화면에서도 표시", "Show in full screen"),
                     caption: L("전체 화면 앱 위에도 노치 유지.", "Keeps the notch over full-screen apps."), kind: .toggle(.keepInFullScreen)),
             ])]
@@ -366,6 +393,7 @@ final class SettingsWindow {
     private func render() {
         dark = Self.appsUseDark
         hits = []
+        choiceBoxes = []
         canvas.clear(dark ? (30, 30, 30) : (236, 236, 236))
         drawSidebar()
         drawDetail()
@@ -492,9 +520,9 @@ final class SettingsWindow {
             drawText(row, left: left, top: top, width: width, alpha: fade)
             drawSwitch(LoginItem.isOn, x: switchX, y: switchY, alpha: fade)
             hits.append((switchX - 6, switchY - 6, Self.switchWidth + 12, 34, .login))
-        case .language:
+        case .choice(let choice):
             drawText(row, left: left, top: top, width: width, alpha: 1)
-            drawPicker(Self.languageName(settings.language), right: left + width - 12, middle: top + height / 2)
+            drawPicker(choice, right: left + width - 12, middle: top + height / 2)
         }
     }
 
@@ -507,22 +535,23 @@ final class SettingsWindow {
         }
     }
 
-    /// Where the language's value sits, for its menu to open under.
-    private var languageBox: (x: Double, y: Double, w: Double, h: Double)?
+    /// Where each choice's value sits, for its menu to open under.
+    private var choiceBoxes: [(choice: Choice, box: (x: Double, y: Double, w: Double, h: Double))] = []
 
     /// The Mac's menu picker: the value and an up-down chevron, a faint box under it on hover.
-    private func drawPicker(_ value: String, right: Double, middle: Double) {
+    private func drawPicker(_ choice: Choice, right: Double, middle: Double) {
+        let value = choice.names[choice.picked]
         let textWidth = canvas.textWidth(value, size: 13)
         let w = textWidth + 8 + 8 + 16, h = 24.0, x = right - w + 6, y = middle - h / 2
-        languageBox = (x, y, w, h)
-        if hovering(.language) { canvas.roundRect(x, y, w, h, radius: 6, fill: (primary, 0.06)) }
+        choiceBoxes.append((choice, (x, y, w, h)))
+        if hovering(.choice(choice)) { canvas.roundRect(x, y, w, h, radius: 6, fill: (primary, 0.06)) }
         canvas.text(value, size: 13, x: x + 8, y: middle, rgb: secondary)
         let cx = x + 8 + textWidth + 8 + 4
         for (dy, flip) in [(-3.5, -1.0), (3.5, 1.0)] {
             canvas.line(cx - 3, middle + dy - 1.5 * flip, cx, middle + dy + 1.5 * flip, width: 1.2, rgb: secondary)
             canvas.line(cx, middle + dy + 1.5 * flip, cx + 3, middle + dy - 1.5 * flip, width: 1.2, rgb: secondary)
         }
-        hits.append((x, y, w, h, .language))
+        hits.append((x, y, w, h, .choice(choice)))
     }
 
     /// The Mac's switch: a 38 × 22 capsule, the knob at the end it's turned to.

@@ -98,6 +98,14 @@ final class Pill {
     /// `resizePeek` does, with the content faded until it is nearly there.
     private var drawnSize: (width: Double, height: Double)?
     private var drawnVelocity = (0.0, 0.0)
+    /// 바탕: 리퀴드 글래스 (`GlassBackdrop`) open and under a dropdown, or the notch's black.
+    var liquidGlass = true
+    private let backdrop = GlassBackdrop()
+    /// Left out of screen capture, for the backdrop's copy not to hold the pill.
+    private var excludedFromCapture = false
+    /// The glass body last drawn and what it was drawn for.
+    private var glassBody: [UInt32] = []
+    private var glassKey: [Double]?
     /// What the open notch lists, set by the caller.
     var sessions: [SessionRow] = []
     /// The 한도 section's cards, one per agent whose limits are known, set by the caller.
@@ -433,6 +441,7 @@ final class Pill {
         }
         stepJelly(dt)
         stepBody(dt, now: now)
+        followBackdrop(now: now)
         render(now: now)
     }
 
@@ -529,6 +538,42 @@ final class Pill {
         }
     }
 
+    /// How much of the body is glass: none closed, all of it once open.
+    var glassAmount: Double { excludedFromCapture ? min(max(openness, 0), 1) : 0 }
+
+    /// The copy under the window, taken while there is glass to show: as it starts, as the body
+    /// grows past what was copied, and a few times a second for what moves under it.
+    private func followBackdrop(now: Date) {
+        let wanted = liquidGlass && !hidden && bodyAlpha > 0 && (isExpanded || openness > 0.001)
+        if wanted != excludedFromCapture {
+            SetWindowDisplayAffinity(hwnd, DWORD(wanted ? 0x11 /* WDA_EXCLUDEFROMCAPTURE */ : 0))
+            excludedFromCapture = wanted
+        }
+        guard wanted else { return }
+        let size = drawnSize ?? expandedSize
+        let rows = min(height, Int((max(size.height, expandedSize.height) * 1.08 * scale).rounded(.up)) + 2)
+        if backdrop.coveredRows < rows || now.timeIntervalSince(backdrop.checkedAt) > 0.15 {
+            backdrop.take(from: screenDC, left: windowLeft, width: windowWidth, height: rows, blur: 30 * scale, now: now)
+        }
+    }
+
+    /// The Mac's `NotchGlassSurface` at its defaults (투명도 in the middle, 위쪽 띠 on), at a
+    /// fraction `t` of the body's height: black laid over the glass solid to 12%, thinning along a
+    /// smoothstep to 55% at 45%, then to 30% at the bottom; and the rim's light, 5% at the top to
+    /// 30% at the bottom.
+    private func glassRow(_ t: Double) -> (shade: Double, rim: Double) {
+        let shade: Double
+        if t <= 0.12 {
+            shade = 1
+        } else if t <= 0.45 {
+            let x = (t - 0.12) / 0.33
+            shade = 1 - 0.45 * x * x * (3 - 2 * x)
+        } else {
+            shade = 0.55 - 0.25 * min(1, (t - 0.45) / 0.55)
+        }
+        return (shade, 0.05 + 0.25 * min(max(t, 0), 1))
+    }
+
     // MARK: Drawing
 
     private func render(now: Date) {
@@ -543,23 +588,54 @@ final class Pill {
         }
         let rows = usedRows
         let lit = glowRows
-        for y in 0..<rows {
-            let py = Double(y) + 0.5
-            for x in 0..<w {
-                let px = Double(x) + 0.5
-                // The body: flat top, round bottom corners.
-                let qx = abs(px - cx) - (half - radius)
-                let qy = py - (h - radius)
-                let outside = (max(qx, 0) * max(qx, 0) + max(qy, 0) * max(qy, 0)).squareRoot()
-                let sd = outside + min(max(qx, qy), 0) - radius
-                var a = min(max(0.5 - sd, 0), 1)
-                // The ears: concave corners where the body meets the top edge.
-                let ex = abs(px - cx) - half
-                if a < 1, ex >= 0, ex < r, py < r {
-                    let d = ((ex - r) * (ex - r) + (py - r) * (py - r)).squareRoot()
-                    a = max(a, min(max(d - r + 0.5, 0), 1))
+        let glass = glassAmount
+        // The glass body changes only with a new copy of the screen or a new size: kept between.
+        let key = [backdrop.takenAt.timeIntervalSinceReferenceDate, (body.width * 8).rounded(), (body.height * 8).rounded(),
+                   (body.bottom * 8).rounded(), (body.top * 8).rounded(), (glass * 255).rounded(), (bodyAlpha * 255).rounded(),
+                   Double(rows)]
+        if glass > 0, key == glassKey {
+            glassBody.withUnsafeBufferPointer { pixels.update(from: $0.baseAddress!, count: rows * w) }
+        } else {
+            for y in 0..<rows {
+                let py = Double(y) + 0.5
+                let row = glass > 0 ? glassRow(py / h) : nil
+                for x in 0..<w {
+                    let px = Double(x) + 0.5
+                    // The body: flat top, round bottom corners.
+                    let qx = abs(px - cx) - (half - radius)
+                    let qy = py - (h - radius)
+                    let outside = (max(qx, 0) * max(qx, 0) + max(qy, 0) * max(qy, 0)).squareRoot()
+                    let sd = outside + min(max(qx, qy), 0) - radius
+                    var a = min(max(0.5 - sd, 0), 1)
+                    // The ears: concave corners where the body meets the top edge.
+                    let ex = abs(px - cx) - half
+                    if a < 1, ex >= 0, ex < r, py < r {
+                        let d = ((ex - r) * (ex - r) + (py - r) * (py - r)).squareRoot()
+                        a = max(a, min(max(d - r + 0.5, 0), 1))
+                    }
+                    let alpha = a * bodyAlpha
+                    guard let row, alpha > 0 else {
+                        pixels[y * w + x] = UInt32(alpha * 255) << 24
+                        continue
+                    }
+                    // The blur through glass tinted 35% black, under black at the row's shade, with
+                    // the rim along the edge inside.
+                    let under = backdrop.color(x: px, y: py)
+                    let keep = 0.65 * (1 - row.shade)
+                    let rim = sd < 0.5 ? min(max(sd + 1.5 * scale + 0.5, 0), 1) * row.rim : 0
+                    let light = 255 * rim, through = keep * (1 - rim), k = glass * alpha
+                    let red = (Double(under.0) * through + light) * k, green = (Double(under.1) * through + light) * k
+                    let blue = (Double(under.2) * through + light) * k
+                    pixels[y * w + x] = UInt32(alpha * 255) << 24 | UInt32(min(red, 255)) << 16 | UInt32(min(green, 255)) << 8
+                        | UInt32(min(blue, 255))
                 }
-                pixels[y * w + x] = UInt32(a * bodyAlpha * 255) << 24
+            }
+            if glass > 0 {
+                glassBody = Array(UnsafeBufferPointer(start: pixels, count: rows * w))
+                glassKey = key
+            } else {
+                glassKey = nil
+                glassBody = []
             }
         }
         if lit > rows {
@@ -752,6 +828,20 @@ final class Pill {
 
     /// The rows the body covers now, its breath and the open spring's overshoot included.
     var usedRows: Int { min(height, Int(shape.height * scale) + 2) }
+
+    /// The mean colour drawn over `rows` rows from `top`, between window pixels `left` and `right`.
+    func shown(left: Int, right: Int, top: Int, rows: Int) -> (UInt8, UInt8, UInt8) {
+        var sum = (0, 0, 0), count = 0
+        for y in max(0, top)..<min(height, top + rows) {
+            for x in max(0, left)..<min(windowWidth, right) {
+                let p = pixels[y * windowWidth + x]
+                sum = (sum.0 + Int(p >> 16 & 0xFF), sum.1 + Int(p >> 8 & 0xFF), sum.2 + Int(p & 0xFF))
+                count += 1
+            }
+        }
+        guard count > 0 else { return (0, 0, 0) }
+        return (UInt8(sum.0 / count), UInt8(sum.1 / count), UInt8(sum.2 / count))
+    }
 
     /// A colour over the premultiplied pixel at (x, y).
     func lay(_ x: Int, _ y: Int, rgb: (Double, Double, Double), coverage c: Double) {

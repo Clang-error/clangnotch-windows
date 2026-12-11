@@ -319,7 +319,7 @@ SettingsWindow.shared.status = accountStatus
 SettingsWindow.shared.changed = { setting in
     switch setting {
     case .claude, .claudeHooks, .codex, .codexAnswers, .gemini: if !demo { hooksFollowSettings() }
-    case .keepInFullScreen, .claudeUsage, .codexUsage, .geminiUsage, .allowFlagged, .allowUnread: break
+    case .keepInFullScreen, .notchLiquidGlass, .claudeUsage, .codexUsage, .geminiUsage, .allowFlagged, .allowUnread: break
     }
 }
 
@@ -609,6 +609,7 @@ while true {
         pill.followDpi()
         Motion.read()
         pill.hidden = !settings[.keepInFullScreen] && FullScreen.covers(pill.hwnd)
+        pill.liquidGlass = settings[.notchLiquidGlass]
         if pill.hidden, pill.isOpen { pill.close() }
         if !demo {
             if settings[.claude] { claude.poll(now: now) }
