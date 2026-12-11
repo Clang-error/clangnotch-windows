@@ -16,7 +16,7 @@
 
 [ClangNotch](https://github.com/Clang-error/clangnotch)의 Windows판입니다. 화면 위쪽 가운데에 노치처럼 붙어, 코딩 에이전트가 지금 무슨 도구를 돌리는지, 응답이 끝났는지, 내 답을 기다리는지 보여 줍니다.
 
-아직 초기 버전(0.1.0)이라 맥 앱의 에이전트 기능까지만 옮겼습니다.
+아직 초기 버전(0.1.0)이라 맥 앱의 에이전트 기능까지만 지원합니다.
 
 ## 맥과 비교
 
@@ -53,7 +53,7 @@
 [Releases](../../releases)에서 받습니다.
 
 - `ClangNotch-Setup-<버전>.exe`: 대부분의 PC(x64)
-- `ClangNotch-Setup-<버전>-arm64.exe`: Windows on ARM(스냅드래곤). x64 파일도 에뮬레이션으로 돌아감
+- `ClangNotch-Setup-<버전>-arm64.exe`: Windows on ARM(스냅드래곤). 
 
 내 계정에만 설치되고 관리자 권한은 묻지 않습니다. 설치 파일에 서명이 없어서 처음 한 번 SmartScreen이 막는데, **추가 정보 → 실행**을 누르면 됩니다.
 
@@ -81,7 +81,7 @@ Windows 10 1803 이상이 필요합니다.
 
 ## 빌드
 
-Swift로 만들었습니다. 에이전트 기록을 읽어 상태를 판단하는 코드는 `external/clangnotch` 서브모듈로 맥 앱의 `ClangNotch/Shared`를 그대로 씁니다.
+Swift로 구축되었습니다. 에이전트 기록을 읽어 상태를 판단하는 코드는 `external/clangnotch` 서브모듈로 맥 앱의 `ClangNotch/Shared`를 그대로 씁니다.
 
 Windows용 Swift 툴체인과 Visual Studio Build Tools(C++ 도구, Windows 11 SDK)가 필요합니다.
 
