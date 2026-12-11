@@ -84,33 +84,16 @@ final class Tray {
         return data
     }
 
-    /// The Claude logo at the taskbar's small-icon size; icon bitmaps take straight alpha.
+    /// The app's icon at the taskbar's small-icon size, from `ClangNotch.ico`, which the installer
+    /// puts beside the exe; Windows' plain app icon without it.
     private static func makeIcon() -> HICON? {
-        let n = Int(GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()))
-        let source = AgentIcon.claude.pixels(n)
-        var info = BITMAPINFO()
-        info.bmiHeader.biSize = DWORD(MemoryLayout<BITMAPINFOHEADER>.size)
-        info.bmiHeader.biWidth = LONG(n)
-        info.bmiHeader.biHeight = -LONG(n)
-        info.bmiHeader.biPlanes = 1
-        info.bmiHeader.biBitCount = 32
-        info.bmiHeader.biCompression = DWORD(BI_RGB)
-        var bits: UnsafeMutableRawPointer?
-        guard let color = CreateDIBSection(nil, &info, UINT(DIB_RGB_COLORS), &bits, nil, 0), let bits else { return nil }
-        defer { DeleteObject(color) }
-        let out = bits.assumingMemoryBound(to: UInt8.self)
-        for i in 0..<(n * n) {
-            let a = Double(source[i * 4 + 3])
-            func straight(_ c: UInt8) -> UInt8 { a > 0 ? UInt8(min(255, (Double(c) * 255 / a).rounded())) : 0 }
-            out[i * 4] = straight(source[i * 4 + 2])
-            out[i * 4 + 1] = straight(source[i * 4 + 1])
-            out[i * 4 + 2] = straight(source[i * 4])
-            out[i * 4 + 3] = source[i * 4 + 3]
-        }
-        guard let mask = CreateBitmap(Int32(n), Int32(n), 1, 1, nil) else { return nil }
-        defer { DeleteObject(mask) }
-        var iconInfo = ICONINFO(fIcon: true, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color)
-        return CreateIconIndirect(&iconInfo)
+        let n = Int32(GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()))
+        var path = [WCHAR](repeating: 0, count: 32768)
+        let length = Int(GetModuleFileNameW(nil, &path, DWORD(path.count)))
+        let exe = String(decoding: path[..<length], as: UTF16.self)
+        let ico = (exe as NSString).deletingLastPathComponent + "\\ClangNotch.ico"
+        let loaded = LoadImageW(nil, Array(ico.utf16) + [0], UINT(IMAGE_ICON), n, n, UINT(LR_LOADFROMFILE))
+        return loaded.map { $0.assumingMemoryBound(to: HICON__.self) } ?? LoadIconW(nil, UnsafePointer<WCHAR>(bitPattern: 32512) /* IDI_APPLICATION */)
     }
 }
 
