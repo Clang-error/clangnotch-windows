@@ -31,6 +31,7 @@ final class Pill {
     private(set) var windowWidth = 1
     private(set) var height = 1
     private var dpi: UInt32 = 0
+    private var screen = (0, 0)
     private var bitmap: HBITMAP?
     private(set) var hwnd: HWND?
     private var screenDC: HDC?
@@ -93,6 +94,10 @@ final class Pill {
     private(set) var isOpen = false
     private(set) var openness = 0.0
     private var opennessVelocity = 0.0
+    /// A dropdown's size as drawn: a new size (the 크기 손잡이, 전체 보기) is sprung to, as the Mac's
+    /// `resizePeek` does, with the content faded until it is nearly there.
+    private var drawnSize: (width: Double, height: Double)?
+    private var drawnVelocity = (0.0, 0.0)
     /// What the open notch lists, set by the caller.
     var sessions: [SessionRow] = []
     /// The 한도 section's cards, one per agent whose limits are known, set by the caller.
@@ -110,7 +115,7 @@ final class Pill {
         case question(QuestionNotice)
     }
 
-    enum DropdownHit: Equatable { case close, open, terminal, deny, allow, expand, option(Int), custom, back, next }
+    enum DropdownHit: Equatable { case close, open, terminal, deny, allow, expand, option(Int), custom, back, next, resize }
 
     /// A request waits on this dropdown: it stays down until answered.
     var holdsRequest: Bool {
@@ -135,7 +140,7 @@ final class Pill {
     /// 전체 보기 on the shown request: the first line in view, and whether the last has been seen.
     var permissionScroll: (id: Foundation.UUID, first: Int, seenEnd: Bool)?
     /// And the 질문 드롭다운's.
-    var questionLines: (notice: QuestionNotice, scale: Double, layouts: [QuestionLayout])?
+    var questionLines: (notice: QuestionNotice, scale: Double, k: Double, layouts: [QuestionLayout])?
     /// Open, or a dropdown down: what the body springs toward.
     var isExpanded: Bool { isOpen || peekDown }
 
@@ -187,13 +192,16 @@ final class Pill {
     @discardableResult
     func followDpi() -> Bool {
         guard let hwnd else { return false }
-        let now = GetDpiForWindow(hwnd)
-        guard now != 0, now != dpi else { return false }
+        let now = GetDpiForWindow(hwnd), size = (Int(GetSystemMetrics(SM_CXSCREEN)), Int(GetSystemMetrics(SM_CYSCREEN)))
+        guard now != 0, now != dpi || size != screen else { return false }
+        if now != dpi { WinText.rescale(Double(now) / 96) }
         dpi = now
-        WinText.rescale(Double(now) / 96)
-        windowWidth = Int((720 * scale).rounded())
-        // Room for the open notch or a dropdown and its spring's overshoot.
-        height = Int(((max(Self.openHeight(rows: Self.maxRows, limits: 3), Self.peekMaxHeight) * 1.08 + Self.glowReach) * scale).rounded())
+        screen = size
+        // Room for the open notch or a dropdown, the larger question's too, and its spring's overshoot.
+        let enlarged = Self.enlargedQuestionSize
+        windowWidth = Int((max(720, enlarged.width + 158) * scale).rounded())
+        height = Int(((max(Self.openHeight(rows: Self.maxRows, limits: 3), Self.peekMaxHeight, enlarged.height) * 1.08
+            + Self.glowReach) * scale).rounded())
         guard let (made, bits) = Pill.dib(dc: screenDC, width: windowWidth, height: height) else { return true }
         SelectObject(memDC, made)
         if let bitmap { DeleteObject(bitmap) }
@@ -341,7 +349,7 @@ final class Pill {
         let p = openness, held = min(max(openness, 0), 1)
         let w = (width + 2 * outset) * jellyX, h = (Self.pillHeight + outset) * jellyY
         let squeeze = min(jellyX, jellyY, 1)
-        let to = expandedSize
+        let to = drawnSize ?? expandedSize
         return (w + (to.width - w) * p, h + (to.height - h) * p, (14 + 10 * held) * squeeze, (6 + 13 * held) * squeeze)
     }
 
@@ -367,7 +375,7 @@ final class Pill {
 
     private var expandedSize: (width: Double, height: Double) {
         if !isOpen, let peek {
-            if case .question = peek { return (Self.openWidth, height(of: peek)) }
+            if case .question(let notice) = peek { return (questionWidth(notice), height(of: peek)) }
             return (Self.peekWidth, height(of: peek))
         }
         return (Self.openWidth, openHeight)
@@ -407,6 +415,22 @@ final class Pill {
             left -= h
         }
         if !isExpanded, openness < 0.001 { openness = 0; opennessVelocity = 0; peek = nil }
+        let to = expandedSize
+        if var drawn = drawnSize, peekDown, !isOpen, openness > 0.9 {
+            var left = dt
+            while left > 0 {
+                let h = min(left, 1.0 / 240)
+                drawnVelocity.0 += (-stiffness * (drawn.width - to.width) - friction * drawnVelocity.0) * h
+                drawnVelocity.1 += (-stiffness * (drawn.height - to.height) - friction * drawnVelocity.1) * h
+                drawn.width += drawnVelocity.0 * h
+                drawn.height += drawnVelocity.1 * h
+                left -= h
+            }
+            drawnSize = drawn
+        } else {
+            drawnSize = to
+            drawnVelocity = (0, 0)
+        }
         stepJelly(dt)
         stepBody(dt, now: now)
         render(now: now)
@@ -544,7 +568,9 @@ final class Pill {
         }
         drawWings(now: now)
         if openness > 0.35 {
-            let alpha = min(1, (openness - 0.35) / 0.65) * bodyAlpha
+            let target = expandedSize, drawn = drawnSize ?? target
+            let resizing = max(abs(drawn.width - target.width), abs(drawn.height - target.height))
+            let alpha = min(1, (openness - 0.35) / 0.65) * bodyAlpha * max(0, 1 - resizing / 24)
             switch isOpen ? nil : peek {
             case .done(let notice): drawPeek(notice, alpha: alpha, now: now)
             case .permission(let notice): drawPermission(notice, alpha: alpha, now: now)

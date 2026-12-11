@@ -26,6 +26,8 @@ final class QuestionNotice {
     var customText: [Int: String] = [:]
     /// The question whose 직접 입력 row has the keyboard.
     var editing: Int?
+    /// Made larger with the 크기 손잡이; a new question comes at the usual size.
+    var enlarged = false
     static let custom = -1
 
     init(sessionId: String, label: SessionLabel, questions: [AgentInputQuestion], input: [String: Any], receivedAt: Date) {

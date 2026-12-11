@@ -357,7 +357,7 @@ func startTyping(_ notice: QuestionNotice) {
     notice.editing = notice.step
     typingIn = notice
     AnswerField.shared.show(owner: hwnd, frame: frame, text: notice.customText[notice.step] ?? "",
-                            sizePx: Int((13 * pill.scale).rounded()), rgb: pill.customFieldColor(notice))
+                            sizePx: pill.customFieldSize, rgb: pill.customFieldColor(notice))
 }
 
 /// The keyboard goes back; what was typed stays in the row. A typed answer emptied is no longer picked.
@@ -539,6 +539,8 @@ while true {
                     notice.advanceAt = nil
                 case .next:
                     if notice.step < notice.questions.count - 1 { notice.step += 1 } else { answer(notice) }
+                case .resize:
+                    notice.enlarged.toggle()
                 case .custom:
                     guard now.timeIntervalSince(pill.peekShownAt) >= 0.5, notice.advanceAt == nil else { break }
                     startTyping(notice)
