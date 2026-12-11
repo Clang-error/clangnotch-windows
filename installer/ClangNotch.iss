@@ -4,6 +4,9 @@
 ; the app writes in the user's own folders.
 
 #define AppName "ClangNotch"
+#ifndef Arch
+  #define Arch "x64"
+#endif
 #ifndef AppVersion
   #define AppVersion "0.1.0"
 #endif
@@ -24,10 +27,17 @@ DisableDirPage=yes
 PrivilegesRequired=lowest
 ; Unix sockets on Windows came in 10 1803.
 MinVersion=10.0.17134
+#if Arch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+OutputBaseFilename={#AppName}-Setup-{#AppVersion}-arm64
+#else
+; Windows 11 on ARM runs it too, emulated.
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-OutputDir=..\dist
 OutputBaseFilename={#AppName}-Setup-{#AppVersion}
+#endif
+OutputDir=..\dist
 SetupIconFile=ClangNotch.ico
 UninstallDisplayIcon={app}\ClangNotch.ico
 UninstallDisplayName={#AppName}

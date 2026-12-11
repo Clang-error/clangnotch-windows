@@ -13,7 +13,10 @@ git clone --recurse-submodules <this repo>
 swift build -c release          # development build, needs the Swift runtime on the PC
 tools\build-release.ps1         # release build, Swift linked into the exe
 tools\build-installer.ps1       # dist\ClangNotch-Setup-<version>.exe, needs Inno Setup 6
+tools\build-installer.ps1 -Arch arm64   # dist\ClangNotch-Setup-<version>-arm64.exe for Windows on ARM
 ```
+
+The ARM64 build is cross-compiled on an x64 PC and needs the Build Tools' "MSVC v143 ARM64/ARM64EC build tools" too. The x64 installer also runs on Windows 11 on ARM, emulated.
 
 The installer is per user (`%LOCALAPPDATA%\Programs\ClangNotch`, no admin). The version is `AppVersion` in `installer\ClangNotch.iss`. Uninstalling runs `ClangNotch.exe --uninstall`, which takes the app's hooks out of Claude Code, Codex and Antigravity and turns off its login item, then deletes `%LOCALAPPDATA%\ClangNotch` and `%USERPROFILE%\.clangnotch`. `tools/make-ico.py` (on a Mac) makes `installer\ClangNotch.ico` from the Mac app's icon.
 
