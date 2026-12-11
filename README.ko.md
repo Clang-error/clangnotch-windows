@@ -16,7 +16,7 @@
 
 [ClangNotch](https://github.com/Clang-error/clangnotch)의 Windows판입니다. 화면 위쪽 가운데에 노치처럼 붙어, 코딩 에이전트가 지금 무슨 도구를 돌리는지, 응답이 끝났는지, 내 답을 기다리는지 보여 줍니다.
 
-아직 초기 버전(0.1.0)이라 맥 앱의 에이전트 기능까지만 지원합니다.
+아직 초기 버전(0.2.0)이라 맥 앱의 에이전트 기능까지만 지원합니다.
 
 ## 맥과 비교
 
@@ -46,14 +46,14 @@
 | 전체 화면에서 숨기기 | ✓ | ✓ |
 | 메뉴 막대 아이콘 / 트레이 아이콘 | ✓ | ✓ |
 | 로그인 시 실행, 한국어와 영어 | ✓ | ✓ |
-| 자동 업데이트 | ✓ | ✗ |
+| 자동 업데이트 | ✓ | ✓ |
 
 ## 설치
 
 [Releases](../../releases)에서 받습니다.
 
 - `ClangNotch-Setup-<버전>.exe`: 대부분의 PC(x64)
-- `ClangNotch-Setup-<버전>-arm64.exe`: Windows on ARM(스냅드래곤). 
+- `ClangNotch-Setup-<버전>-arm64.exe`: Windows on ARM(스냅드래곤)
 
 내 계정에만 설치되고 관리자 권한은 묻지 않습니다. 설치 파일에 서명이 없어서 처음 한 번 SmartScreen이 막는데, **추가 정보 → 실행**을 누르면 됩니다.
 
@@ -72,6 +72,7 @@ Windows 10 1803 이상이 필요합니다.
 - 전체 화면 앱 위에서는 숨김(설정에서 계속 표시 가능). Windows 애니메이션 설정을 따름
 - 세션 수가 보이는 트레이 아이콘, 로그인 시 실행, 설정 창
 - 한국어 시스템에서는 한국어, 그 밖에는 영어. 설정에서 직접 고를 수 있음
+- 새 버전을 알아서 받아 두고, **재시작해서 업데이트**(설정 → 정보, 또는 트레이 메뉴)를 누르면 설치. 프로젝트 키로 서명된 설치 파일만 설치함
 
 ## 훅
 
@@ -94,7 +95,7 @@ tools\build-installer.ps1       # dist\ClangNotch-Setup-<버전>.exe, Inno Setup
 tools\build-installer.ps1 -Arch arm64   # dist\ClangNotch-Setup-<버전>-arm64.exe
 ```
 
-ARM64 빌드는 x64 PC에서 교차 빌드하고, Build Tools의 "MSVC v143 ARM64/ARM64EC 빌드 도구"가 더 필요합니다. 버전은 `installer\ClangNotch.iss`의 `AppVersion`에서 정합니다. `tools/make-ico.py`(맥에서 실행)는 맥 앱 아이콘으로 `installer\ClangNotch.ico`를 만듭니다.
+ARM64 빌드는 x64 PC에서 교차 빌드하고, Build Tools의 "MSVC v143 ARM64/ARM64EC 빌드 도구"가 더 필요합니다. 버전은 `Sources/ClangNotchWin/AppVersion.swift`에서 정합니다. 릴리즈 전에 맥에서 `swift tools/sign-update.swift dist/*.exe`로 설치 파일마다 서명하고, 나온 `.sig` 파일을 설치 파일과 함께 올립니다. 앱은 이 키로 서명된 설치 파일로만 스스로 업데이트합니다. `tools/make-ico.py`(맥에서 실행)는 맥 앱 아이콘으로 `installer\ClangNotch.ico`를 만듭니다.
 
 `--demo`로 실행하면 에이전트 없이 상태를 차례로 보여 줍니다.
 

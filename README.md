@@ -16,13 +16,13 @@
 
 The Windows version of [ClangNotch](https://github.com/Clang-error/clangnotch). It sits at the top centre of the screen like a notch and shows what Claude Code, Codex and Gemini are doing: which tool is running, whether a reply has finished, and whether one is waiting on you.
 
-Early (0.1.0): it covers the Mac app's agent side so far.
+Early (0.2.0): it supports the Mac app's agent features so far.
 
 ## Mac and Windows
 
-| | Mac | Windows |
-|---|:---:|:---:|
-| **Agents** | | |
+| Feature | Mac (original) | Windows |
+|---|---|---|
+| **Agents** | Supported | Partly |
 | Claude Code, Codex, Gemini status | ✓ | ✓ |
 | Done dropdown, go to the session's terminal | ✓ | ✓ |
 | Answer permissions and questions, typed answers | ✓ | ✓ |
@@ -35,25 +35,25 @@ Early (0.1.0): it covers the Mac app's agent side so far.
 | Waiting reminders and sounds | ✓ | ✗ |
 | Sessions on SSH hosts | ✓ | ✗ |
 | ClangNotch Mobile (iPhone) | ✓ | ✗ |
-| **Tools** | | |
+| **Tools** | Supported | Partly |
 | Clipboard history, per-app volume, batteries, speed test and network, keyboard lock | ✓ | ✗ |
 | Sidecar, display arrangement, tethering | ✓ | ✗ |
 | Media player, AirPods, volume and brightness sliders | ✓ | ✗ |
-| **Notch and app** | | |
+| **Notch and app** | Supported | Partly |
 | Liquid Glass | ✓ | ✓ |
 | Other colours (wallpaper, eyedropper and more) | ✓ | Tint only |
 | Pick the display | ✓ | ✗ |
 | Hide over full-screen apps | ✓ | ✓ |
 | Menu bar icon / tray icon | ✓ | ✓ |
 | Launch at login, Korean and English | ✓ | ✓ |
-| Updates itself | ✓ | ✗ |
+| Updates itself | ✓ | ✓ |
 
 ## Install
 
 Download from [Releases](../../releases):
 
 - `ClangNotch-Setup-<version>.exe` for most PCs (x64)
-- `ClangNotch-Setup-<version>-arm64.exe` for Windows on ARM (Snapdragon). The x64 one runs there too, emulated
+- `ClangNotch-Setup-<version>-arm64.exe` for Windows on ARM (Snapdragon)
 
 It installs for your account only, with no admin prompt. The installer isn't signed, so SmartScreen asks once: **More info → Run anyway**.
 
@@ -72,6 +72,7 @@ Requires Windows 10 1803 or later.
 - Hides over full-screen apps, or stays (a setting). Follows Windows' animation setting
 - Tray icon with the session count, launch at login, and a settings window
 - Korean on a Korean system, English on any other, or pick one in Settings
+- Downloads a new version itself and installs it when you click **Restart to Update** (Settings → About, or the tray menu). Only installers signed with the project's key are installed
 
 ## Hooks and data
 
@@ -94,7 +95,7 @@ tools\build-installer.ps1       # dist\ClangNotch-Setup-<version>.exe, needs Inn
 tools\build-installer.ps1 -Arch arm64   # dist\ClangNotch-Setup-<version>-arm64.exe
 ```
 
-The ARM64 build is cross-compiled on an x64 PC and also needs the Build Tools' "MSVC v143 ARM64/ARM64EC build tools". The version is `AppVersion` in `installer\ClangNotch.iss`. `tools/make-ico.py` (on a Mac) makes `installer\ClangNotch.ico` from the Mac app's icon.
+The ARM64 build is cross-compiled on an x64 PC and also needs the Build Tools' "MSVC v143 ARM64/ARM64EC build tools". The version is set in `Sources/ClangNotchWin/AppVersion.swift`. Before a release, sign each installer on the Mac with `swift tools/sign-update.swift dist/*.exe` and upload the `.sig` files beside them: the app updates itself only to an installer signed with that key. `tools/make-ico.py` (on a Mac) makes `installer\ClangNotch.ico` from the Mac app's icon.
 
 `--demo` runs through the states without an agent.
 
