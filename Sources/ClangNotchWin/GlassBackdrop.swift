@@ -5,8 +5,8 @@ import WinSDK
 /// `NotchGlassSurface` is a frosted `.regular` glass, which Windows has no way to put under a
 /// window shaped like the pill (its acrylic is a plain rectangle, and only for an active window).
 /// So the screen under the window is copied, made small, box-blurred twice and read back with
-/// bilinear sampling. The window is left out of screen capture while it shows glass, or the copy
-/// would hold the pill itself; that also leaves it out of screenshots and screen sharing then.
+/// bilinear sampling. The copy is taken as the glass comes (`Pill.followBackdrop`), with the
+/// window emptied for that frame, and kept while it shows.
 final class GlassBackdrop {
     /// Window pixels per sample.
     private var step = 4
@@ -17,9 +17,7 @@ final class GlassBackdrop {
     private var scratch: [Float] = []
     /// The window rows the copy covers.
     private(set) var coveredRows = 0
-    /// When the screen was last copied, and when the blur last changed: an unchanged screen keeps
-    /// the blur and what was drawn from it.
-    private(set) var checkedAt = Date.distantPast
+    /// When the blur last changed: an unchanged screen keeps the blur and what was drawn from it.
     private(set) var takenAt = Date.distantPast
     /// The block means before blurring, to tell an unchanged screen.
     private var means: [Float] = []
@@ -28,9 +26,9 @@ final class GlassBackdrop {
     private var copyBits: UnsafeMutablePointer<UInt32>?
     private var copySize = (0, 0)
 
-    /// Copies `height` rows of the screen under the window, `width` pixels from `left`, and blurs
+    /// Copies `height` rows of the screen under the window, `width` pixels from (`left`, `top`), and blurs
     /// them over `blur` pixels.
-    func take(from screenDC: HDC?, left: Int, width: Int, height: Int, blur: Double, now: Date) {
+    func take(from screenDC: HDC?, left: Int, top: Int, width: Int, height: Int, blur: Double, now: Date) {
         guard width > 0, height > 0 else { return }
         if copySize != (width, height) {
             if let copyBitmap { DeleteObject(copyBitmap) }
@@ -42,8 +40,7 @@ final class GlassBackdrop {
             copySize = (width, height)
         }
         guard let copyBits else { return }
-        BitBlt(copyDC, 0, 0, Int32(width), Int32(height), screenDC, Int32(left), 0, DWORD(SRCCOPY))
-        checkedAt = now
+        BitBlt(copyDC, 0, 0, Int32(width), Int32(height), screenDC, Int32(left), Int32(top), DWORD(SRCCOPY))
         step = max(2, Int((blur / 5).rounded()))
         columns = (width + step - 1) / step
         rows = (height + step - 1) / step

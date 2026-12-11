@@ -22,6 +22,9 @@ struct SessionRow: Equatable {
 extension Pill {
     /// The body's width between its top corners (the Mac's 600 pt frame less its 19 pt corners).
     static let openWidth = 562.0
+    /// The Mac's open notch height, whatever it holds: what is taller scrolls under the header.
+    static let openHeight = 492.0
+    /// The question dropdown's height is limited to an open notch of this many sessions and no limits.
     static let maxRows = 6
     private static let pad = 16.0
     private static let headerMid = 22.0
@@ -45,12 +48,21 @@ extension Pill {
         limits > 0 ? headerBottom + cardOffset + limitsSpan(limits) + sectionGap : headerBottom
     }
 
-    static func openHeight(rows: Int, limits: Int) -> Double {
+    /// The height of everything the open notch lists, its header included.
+    static func contentHeight(rows: Int, limits: Int) -> Double {
         guard rows > 0 else { return limits > 0 ? headerBottom + cardOffset + limitsSpan(limits) + pad : headerBottom }
-        return sessionsTop(limits: limits) + cardOffset + Double(min(rows, maxRows)) * rowHeight + pad
+        return sessionsTop(limits: limits) + cardOffset + Double(rows) * rowHeight + pad
     }
 
-    var openHeight: Double { Self.openHeight(rows: sessions.count, limits: limits.count) }
+    /// How far the list under the header can scroll.
+    private var maxListScroll: Double {
+        max(0, Self.contentHeight(rows: sessions.count, limits: limits.count) - Self.openHeight)
+    }
+
+    /// The wheel over the open notch, three lines a notch.
+    func scrollList(by lines: Int) {
+        listScroll = min(max(listScroll + Double(lines) * 18, 0), maxListScroll)
+    }
 
     private var openLeft: Double { Double(windowWidth) / 2 / scale - Self.openWidth / 2 }
 
@@ -71,7 +83,7 @@ extension Pill {
 
     /// The header button at a screen point in the open notch.
     func headerButton(at point: POINT) -> HeaderButton? {
-        let x = Double(Int(point.x) - windowLeft) / scale, y = Double(point.y) / scale
+        let x = Double(Int(point.x) - windowLeft) / scale, y = Double(Int(point.y) - windowTop) / scale
         let box = controlsBox
         guard y >= box.y, y <= box.y + box.h else { return nil }
         return HeaderButton.allCases.first { abs(x - cellMid($0)) <= Self.cellWidth / 2 }
@@ -79,17 +91,20 @@ extension Pill {
 
     /// The 세션 줄 at a screen point in the open notch, for a click to bring its window forward.
     func sessionHit(at point: POINT) -> String? {
-        let x = Double(Int(point.x) - windowLeft) / scale, y = Double(point.y) / scale
+        let x = Double(Int(point.x) - windowLeft) / scale, y = Double(Int(point.y) - windowTop) / scale
         guard let index = rowIndex(x: x, y: y) else { return nil }
         return sessions[index].id
     }
 
+    /// The 세션 줄 under a point of the open notch (DIPs from the window's top), scrolled as shown.
     private func rowIndex(x: Double, y: Double) -> Int? {
         let left = openLeft + Self.pad, right = openLeft + Self.openWidth - Self.pad
         let cardTop = Self.sessionsTop(limits: limits.count) + Self.cardOffset
-        guard x >= left, x <= right, y >= cardTop else { return nil }
-        let index = Int((y - cardTop) / Self.rowHeight)
-        return index < min(sessions.count, Self.maxRows) ? index : nil
+        guard x >= left, x <= right, y >= Self.headerBottom, y < Self.openHeight else { return nil }
+        let listed = y + listScroll
+        guard listed >= cardTop else { return nil }
+        let index = Int((listed - cardTop) / Self.rowHeight)
+        return index < sessions.count ? index : nil
     }
 
     private static let clay = (217.0, 119.0, 87.0)
@@ -124,23 +139,29 @@ extension Pill {
         opacity = alpha
         powerGlyph(x: cellMid(.quit), y: Self.headerMid)
 
+        // Under the header, the list as scrolled, cut at the header and the body's bottom.
+        listScroll = min(listScroll, maxListScroll)
+        let shift = listScroll
+        clipRows = Int((Self.headerBottom * scale).rounded())..<Int((Self.openHeight * scale).rounded())
+        defer { clipRows = nil }
         if !limits.isEmpty {
-            text(L("한도", "Limits"), .ui(.semibold), size: 12, x: left + 6, clip: 200, y: Self.headerBottom + Self.titleMid,
+            text(L("한도", "Limits"), .ui(.semibold), size: 12, x: left + 6, clip: 200, y: Self.headerBottom + Self.titleMid - shift,
                  rgb: Pill.white, alpha: 0.55)
             for (index, card) in limits.enumerated() {
-                draw(card, left: left, right: right, top: Self.headerBottom + Self.cardOffset + Double(index) * (Self.limitsHeight + Self.cardGap))
+                draw(card, left: left, right: right,
+                     top: Self.headerBottom + Self.cardOffset + Double(index) * (Self.limitsHeight + Self.cardGap) - shift)
             }
         }
 
         guard !sessions.isEmpty else { opacity = 1; return }
 
         // 세션: one card, a row per session.
-        let sectionTop = Self.sessionsTop(limits: limits.count), cardTop = sectionTop + Self.cardOffset
+        let sectionTop = Self.sessionsTop(limits: limits.count) - shift, cardTop = sectionTop + Self.cardOffset
         text(L("세션", "Sessions"), .ui(.semibold), size: 12, x: left + 6, clip: 200, y: sectionTop + Self.titleMid, rgb: Pill.white, alpha: 0.55)
-        let rows = Array(sessions.prefix(Self.maxRows))
+        let rows = sessions
         let cardHeight = Double(rows.count) * Self.rowHeight
         roundRect(left, cardTop, right - left, cardHeight, radius: 14, fill: (Pill.white, 0.06), stroke: (Pill.white, 0.1))
-        let under = rowIndex(x: Double(Int(cursor.x) - windowLeft) / scale, y: Double(cursor.y) / scale)
+        let under = rowIndex(x: Double(Int(cursor.x) - windowLeft) / scale, y: Double(Int(cursor.y) - windowTop) / scale)
         if let under {
             roundRect(left + 4, cardTop + Double(under) * Self.rowHeight + 4, right - left - 8, Self.rowHeight - 8, radius: 10,
                       fill: (Pill.white, 0.06), stroke: nil)

@@ -3,7 +3,7 @@ import Foundation
 /// The settings window's switches, the Mac's `AppSettings` keys where there is one. Kept in
 /// `%LOCALAPPDATA%\ClangNotch\settings.json`; "로그인 시 실행" lives in the registry (`LoginItem`).
 enum Setting: String, CaseIterable {
-    case claude, claudeUsage, claudeHooks
+    case claude, claudeUsage, claudeUsageOnMac, claudeHooks
     case codex, codexUsage, codexAnswers
     case gemini, geminiUsage
     case keepInFullScreen, notchLiquidGlass
@@ -12,7 +12,7 @@ enum Setting: String, CaseIterable {
 
     var defaultValue: Bool {
         switch self {
-        case .keepInFullScreen, .allowFlagged, .allowUnread, .codexAnswers: return false
+        case .keepInFullScreen, .allowFlagged, .allowUnread, .codexAnswers, .claudeUsageOnMac: return false
         default: return true
         }
     }
@@ -40,6 +40,24 @@ final class SettingsStore {
             values["language"] = newValue
             save()
             applyLanguage()
+        }
+    }
+
+    /// 노치를 표시할 디스플레이: `Displays.main` or a monitor's device path, the Mac's `notchDisplay`.
+    var notchDisplay: String {
+        get { values["notchDisplay"] as? String ?? Displays.main }
+        set {
+            values["notchDisplay"] = newValue
+            save()
+        }
+    }
+
+    /// 쉬는 세션이 목록에 남는 시간, in minutes: the Mac's `sessionKeepMinutes`, 5 by default, 1 to 240.
+    var sessionKeepMinutes: Int {
+        get { min(240, max(1, values["sessionKeepMinutes"] as? Int ?? 5)) }
+        set {
+            values["sessionKeepMinutes"] = min(240, max(1, newValue))
+            save()
         }
     }
 

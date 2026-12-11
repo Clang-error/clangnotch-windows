@@ -31,7 +31,10 @@ final class Pill {
     private(set) var windowWidth = 1
     private(set) var height = 1
     private var dpi: UInt32 = 0
-    private var screen = (0, 0)
+    /// The display picked in 설정 (`Displays`), set by the caller.
+    var display = Displays.main
+    /// That display's area on screen, in pixels.
+    private(set) static var monitor = RECT()
     private var bitmap: HBITMAP?
     private(set) var hwnd: HWND?
     private var screenDC: HDC?
@@ -81,12 +84,19 @@ final class Pill {
     // breathes: from 0.6 s on, 3 pt past its edges and back, 0.8 s each way.
     /// Set by the caller: the cursor is over the notch.
     var hovered = false
+    /// Set by the caller for the launch's first 4.6 s (the Mac's `announceNotch`): the quiet body
+    /// shows and breathes with a light outline, to say where the notch is.
+    var announcing = false
+    /// The light outline's alpha: in over 0.6 s, out over 0.3 s.
+    private(set) var presenceAlpha = 0.0
     private(set) var bodyAlpha = 0.0
     private var outset = -8.0
     private var outsetVelocity = 0.0
     private var breathFrom: Date?
-    private var bodyWanted: Bool { layout != nil || hovered || isExpanded || openness > 0.001 }
-    private var breathes: Bool { layout == nil && hovered && !isExpanded && openness < 0.001 }
+    private var bodyWanted: Bool { layout != nil || hovered || announcing || isExpanded || openness > 0.001 }
+    private var breathes: Bool { layout == nil && (hovered || announcing) && !isExpanded && openness < 0.001 }
+    /// How far the breath is out, 0…1, for the outline's glow to follow.
+    var breath: Double { min(max(outset / 3, 0), 1) }
 
     // Opening: the body springs from the closed notch to the open one (the Mac's `notchOpenSpring`,
     // 0.5 s, damping 0.72) and back (0.3 s, no bounce); the wings go in the first part of it and
@@ -101,8 +111,12 @@ final class Pill {
     /// 바탕: 리퀴드 글래스 (`GlassBackdrop`) open and under a dropdown, or the notch's black.
     var liquidGlass = true
     private let backdrop = GlassBackdrop()
-    /// Left out of screen capture, for the backdrop's copy not to hold the pill.
-    private var excludedFromCapture = false
+    /// How far the open notch's list is scrolled, in DIPs; back to the top as it opens.
+    var listScroll = 0.0
+    /// Window rows outside this are left alone: the open notch's list stays under its header.
+    var clipRows: Range<Int>?
+    /// Glass is showing, on the copy taken as it came.
+    private var showingGlass = false
     /// The glass body last drawn and what it was drawn for.
     private var glassBody: [UInt32] = []
     private var glassKey: [Double]?
@@ -185,7 +199,7 @@ final class Pill {
         }
     }
 
-    func open() { isOpen = true; peekDown = false; peek = nil }
+    func open() { isOpen = true; peekDown = false; peek = nil; listScroll = 0 }
     func close() { isOpen = false }
     func drop(_ dropdown: Dropdown, now: Date) {
         peek = dropdown
@@ -200,15 +214,21 @@ final class Pill {
     @discardableResult
     func followDpi() -> Bool {
         guard let hwnd else { return false }
-        let now = GetDpiForWindow(hwnd), size = (Int(GetSystemMetrics(SM_CXSCREEN)), Int(GetSystemMetrics(SM_CYSCREEN)))
-        guard now != 0, now != dpi || size != screen else { return false }
+        let area = Displays.area(for: display), was = Self.monitor
+        let moved = (area.left, area.top, area.right, area.bottom) != (was.left, was.top, was.right, was.bottom)
+        if moved {
+            Self.monitor = area
+            // On the display first, so the scale read next is that display's.
+            SetWindowPos(hwnd, nil, Int32(windowLeft), area.top, 0, 0, UINT(SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE))
+        }
+        let now = GetDpiForWindow(hwnd)
+        guard now != 0, now != dpi || moved else { return false }
         if now != dpi { WinText.rescale(Double(now) / 96) }
         dpi = now
-        screen = size
         // Room for the open notch or a dropdown, the larger question's too, and its spring's overshoot.
         let enlarged = Self.enlargedQuestionSize
         windowWidth = Int((max(720, enlarged.width + 158) * scale).rounded())
-        height = Int(((max(Self.openHeight(rows: Self.maxRows, limits: 3), Self.peekMaxHeight, enlarged.height) * 1.08
+        height = Int(((max(Self.openHeight, Self.peekMaxHeight, enlarged.height) * 1.08
             + Self.glowReach) * scale).rounded())
         guard let (made, bits) = Pill.dib(dc: screenDC, width: windowWidth, height: height) else { return true }
         SelectObject(memDC, made)
@@ -249,7 +269,7 @@ final class Pill {
                 | 0x0000_0008 /* TOPMOST */ | 0x0000_0080 /* TOOLWINDOW */ | 0x0800_0000 /* NOACTIVATE */
             // Placed and sized by each frame (`present`).
             hwnd = CreateWindowExW(exStyle, name.baseAddress, name.baseAddress, 0x8000_0000 /* POPUP */,
-                                   Int32(GetSystemMetrics(SM_CXSCREEN) / 2), 0, 1, 1, nil, nil, instance, nil)
+                                   0, 0, 1, 1, nil, nil, instance, nil)
         }
         screenDC = GetDC(nil)
         memDC = CreateCompatibleDC(screenDC)
@@ -329,7 +349,7 @@ final class Pill {
 
     var isAnimating: Bool {
         abs(width - targetWidth) > 0.05 || abs(velocity) > 0.05 || !entering.isEmpty || !leaving.isEmpty
-            || oldLabel != nil || wipe != nil || breathes
+            || oldLabel != nil || wipe != nil || breathes || presenceAlpha > 0
             || (bodyWanted ? bodyAlpha < 1 || abs(outset) > 0.01 || abs(outsetVelocity) > 0.01 : bodyAlpha > 0)
             || abs(openness - (isExpanded ? 1 : 0)) > 0.001 || abs(opennessVelocity) > 0.001 || peekDown
             || glowAlpha != (glows ? 1 : 0) || !Motion.still && glowAlpha > 0
@@ -343,13 +363,14 @@ final class Pill {
         if isExpanded {
             let size = expandedSize
             let half = size.width * scale / 2
-            return RECT(left: LONG(cx - half), top: 0, right: LONG(cx + half), bottom: LONG(size.height * scale))
+            return RECT(left: LONG(cx - half), top: LONG(windowTop), right: LONG(cx + half), bottom: LONG(windowTop) + LONG(size.height * scale))
         }
         let half = (bodyAlpha > 0 ? width + 2 * max(outset, 0) : Self.middle) * scale / 2
-        return RECT(left: LONG(cx - half), top: 0, right: LONG(cx + half), bottom: LONG(Self.pillHeight * scale))
+        return RECT(left: LONG(cx - half), top: LONG(windowTop), right: LONG(cx + half), bottom: LONG(windowTop) + LONG(Self.pillHeight * scale))
     }
 
-    var windowLeft: Int { (Int(GetSystemMetrics(SM_CXSCREEN)) - windowWidth) / 2 }
+    var windowLeft: Int { Int(Self.monitor.left) + (Int(Self.monitor.right - Self.monitor.left) - windowWidth) / 2 }
+    var windowTop: Int { Int(Self.monitor.top) }
 
     /// The body now, in DIPs: its width and height and its corners (bottom, and the top's
     /// concave ones), from the closed notch's to the open one's as it opens.
@@ -373,7 +394,7 @@ final class Pill {
     /// What a click at a screen point lands on in the dropdown down.
     func dropdownHit(at point: POINT) -> DropdownHit? {
         guard peekDown, let peek else { return nil }
-        let x = Double(Int(point.x) - windowLeft) / scale, y = Double(point.y) / scale
+        let x = Double(Int(point.x) - windowLeft) / scale, y = Double(Int(point.y) - windowTop) / scale
         switch peek {
         case .done(let notice): return doneHit(notice, x: x, y: y)
         case .permission(let notice): return permissionHit(notice, x: x, y: y)
@@ -386,7 +407,7 @@ final class Pill {
             if case .question(let notice) = peek { return (questionWidth(notice), height(of: peek)) }
             return (Self.peekWidth, height(of: peek))
         }
-        return (Self.openWidth, openHeight)
+        return (Self.openWidth, Self.openHeight)
     }
 
     /// One frame of motion: the width springs (response 0.45 s, damping 0.72, the Mac notch's
@@ -502,6 +523,11 @@ final class Pill {
     }
 
     private func stepBody(_ dt: Double, now: Date) {
+        if announcing, layout == nil, !isExpanded, openness < 0.001 {
+            presenceAlpha = min(1, presenceAlpha + dt / 0.6)
+        } else {
+            presenceAlpha = max(0, presenceAlpha - dt / 0.3)
+        }
         if dismissAge != nil { return }
         guard bodyWanted else {
             breathFrom = nil
@@ -539,22 +565,19 @@ final class Pill {
     }
 
     /// How much of the body is glass: none closed, all of it once open.
-    var glassAmount: Double { excludedFromCapture ? min(max(openness, 0), 1) : 0 }
+    var glassAmount: Double { showingGlass ? min(max(openness, 0), 1) : 0 }
 
-    /// The copy under the window, taken while there is glass to show: as it starts, as the body
-    /// grows past what was copied, and a few times a second for what moves under it.
+    /// The screen under the window, copied once as the glass comes, the window's whole height:
+    /// the window is emptied for a frame first so the copy doesn't hold the pill. Left out of
+    /// screen capture instead, the open notch would be missing from screen sharing and recordings.
     private func followBackdrop(now: Date) {
         let wanted = liquidGlass && !hidden && bodyAlpha > 0 && (isExpanded || openness > 0.001)
-        if wanted != excludedFromCapture {
-            SetWindowDisplayAffinity(hwnd, DWORD(wanted ? 0x11 /* WDA_EXCLUDEFROMCAPTURE */ : 0))
-            excludedFromCapture = wanted
+        if wanted, !showingGlass {
+            present(rows: height, opacity: 0)
+            DwmFlush()
+            backdrop.take(from: screenDC, left: windowLeft, top: windowTop, width: windowWidth, height: height, blur: 30 * scale, now: now)
         }
-        guard wanted else { return }
-        let size = drawnSize ?? expandedSize
-        let rows = min(height, Int((max(size.height, expandedSize.height) * 1.08 * scale).rounded(.up)) + 2)
-        if backdrop.coveredRows < rows || now.timeIntervalSince(backdrop.checkedAt) > 0.15 {
-            backdrop.take(from: screenDC, left: windowLeft, width: windowWidth, height: rows, blur: 30 * scale, now: now)
-        }
+        showingGlass = wanted
     }
 
     /// The Mac's `NotchGlassSurface` at its defaults (투명도 in the middle, 위쪽 띠 on), at a
@@ -638,10 +661,10 @@ final class Pill {
                 glassBody = []
             }
         }
-        if lit > rows {
-            (pixels + rows * w).update(repeating: 0, count: (lit - rows) * w)
-            drawGlow(now: now, rows: lit)
-        }
+        let aura = presenceRows, lighted = max(lit, aura)
+        if lighted > rows { (pixels + rows * w).update(repeating: 0, count: (lighted - rows) * w) }
+        if lit > rows { drawGlow(now: now, rows: lit) }
+        if aura > 0 { drawPresence(rows: aura) }
         drawWings(now: now)
         if openness > 0.35 {
             let target = expandedSize, drawn = drawnSize ?? target
@@ -654,7 +677,7 @@ final class Pill {
             case nil: drawOpen(alpha: alpha)
             }
         }
-        present(rows: max(rows, lit))
+        present(rows: max(rows, lighted))
     }
 
     /// The left wing from the pill's left end, the right wing to its right end, as the Mac's
@@ -845,6 +868,7 @@ final class Pill {
 
     /// A colour over the premultiplied pixel at (x, y).
     func lay(_ x: Int, _ y: Int, rgb: (Double, Double, Double), coverage c: Double) {
+        if let clipRows, !clipRows.contains(y) { return }
         let p = pixels[y * windowWidth + x]
         let a = Double(p >> 24) / 255
         let b0 = Double(p & 0xFF), g0 = Double((p >> 8) & 0xFF), r0 = Double((p >> 16) & 0xFF)
@@ -855,6 +879,7 @@ final class Pill {
 
     /// A premultiplied colour over the premultiplied pixel at (x, y).
     func blend(_ x: Int, _ y: Int, r: Double, g: Double, b: Double, a: Double) {
+        if let clipRows, !clipRows.contains(y) { return }
         let p = pixels[y * windowWidth + x]
         let keep = 1 - a
         let na = a * 255 + Double(p >> 24) * keep
@@ -864,6 +889,7 @@ final class Pill {
 
     /// The Mac's screen blend: brightens, never darkens, white stays white.
     func screen(_ x: Int, _ y: Int, rgb: (Double, Double, Double), coverage c: Double) {
+        if let clipRows, !clipRows.contains(y) { return }
         let p = pixels[y * windowWidth + x]
         let b0 = Double(p & 0xFF), g0 = Double((p >> 8) & 0xFF), r0 = Double((p >> 16) & 0xFF)
         func mix(_ base: Double, _ add: Double) -> UInt32 { UInt32(min(255, base + add * c * (1 - base / 255))) }
@@ -971,11 +997,11 @@ final class Pill {
     }
 
     /// Only the rows in use go to the screen: the window is as tall as the body.
-    private func present(rows: Int) {
-        var origin = POINT(x: LONG(windowLeft), y: 0)
+    private func present(rows: Int, opacity: BYTE = 255) {
+        var origin = POINT(x: LONG(windowLeft), y: LONG(windowTop))
         var size = SIZE(cx: LONG(windowWidth), cy: LONG(max(1, rows)))
         var source = POINT(x: 0, y: 0)
-        var blend = BLENDFUNCTION(BlendOp: BYTE(AC_SRC_OVER), BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: BYTE(AC_SRC_ALPHA))
+        var blend = BLENDFUNCTION(BlendOp: BYTE(AC_SRC_OVER), BlendFlags: 0, SourceConstantAlpha: opacity, AlphaFormat: BYTE(AC_SRC_ALPHA))
         UpdateLayeredWindow(hwnd, screenDC, &origin, &size, memDC, &source, 0, &blend, DWORD(ULW_ALPHA))
     }
 }

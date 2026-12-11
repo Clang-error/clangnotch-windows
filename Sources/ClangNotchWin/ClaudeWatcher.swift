@@ -11,8 +11,9 @@ final class ClaudeWatcher {
         var state = ClaudeCodeState()
     }
 
-    /// Sessions written in the last half hour are listed in the open notch.
-    static let listedFor: TimeInterval = 1800
+    /// Sessions written within 쉬는 세션이 목록에 남는 시간 are listed in the open notch, Codex's
+    /// and Antigravity's too.
+    static var listedFor: TimeInterval { TimeInterval(settings.sessionKeepMinutes * 60) }
     /// The same limits as the Mac manager's.
     static let staleLineAfter: TimeInterval = 120
     static let turnSafetyTimeout: TimeInterval = 300
@@ -94,6 +95,14 @@ final class ClaudeWatcher {
     var inputWait: (id: String, request: ClaudeInputRequest)? {
         sessions.lazy.compactMap { id, session in
             session.state.pendingInputRequests.first { $0.questions.isEmpty && !$0.isWrapUp }.map { (id, $0) }
+        }.first
+    }
+
+    /// A question the Claude app asks in its own window, read from its session: no hook holds it.
+    var appQuestion: (id: String, request: ClaudeInputRequest)? {
+        sessions.lazy.compactMap { id, session in
+            guard session.state.entrypoint == .desktop else { return nil }
+            return session.state.pendingInputRequests.first { !$0.questions.isEmpty && !$0.isWrapUp }.map { (id, $0) }
         }.first
     }
 

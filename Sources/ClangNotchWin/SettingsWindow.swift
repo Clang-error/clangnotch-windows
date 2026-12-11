@@ -74,12 +74,35 @@ final class SettingsWindow {
         case language
         /// 바탕: 리퀴드 글래스 or 틴트 (`notchLiquidGlass`).
         case surface
+        /// 노치를 표시할 디스플레이 (`notchDisplay`).
+        case display
+        /// 쉬는 세션이 목록에 남는 시간 (`sessionKeepMinutes`).
+        case sessionKeep
 
         var names: [String] {
             switch self {
             case .language: return [L("시스템 언어를 따름", "Follow system"), "한국어", "English"]
             case .surface: return [L("리퀴드 글래스", "Liquid Glass"), L("틴트", "Tint")]
+            case .display: return Self.displays.map(\.name)
+            case .sessionKeep: return Self.keepMinutes.map { L("\($0)분", "\($0) min") }
             }
+        }
+
+        /// The Mac takes any minute from 1 to 240; a menu offers these, and one set otherwise stays in it.
+        private static var keepMinutes: [Int] {
+            Array(Set([1, 5, 10, 15, 30, 60, 120, 240, settings.sessionKeepMinutes])).sorted()
+        }
+
+        /// As the Mac lists them: the main display, the others by name (the main one too once
+        /// picked by name), and a picked one that isn't connected.
+        private static var displays: [(id: String, name: String)] {
+            let connected = Displays.all(), picked = settings.notchDisplay
+            var list = [(id: Displays.main, name: L("주 디스플레이", "Main display"))]
+            list += connected.filter { !$0.primary || $0.id == picked }.map { ($0.id, $0.name) }
+            if picked != Displays.main, !connected.contains(where: { $0.id == picked }) {
+                list.append((picked, L("연결이 끊긴 디스플레이", "Disconnected display")))
+            }
+            return list
         }
 
         private static let languages = ["system", "ko", "en"]
@@ -89,12 +112,20 @@ final class SettingsWindow {
                 switch self {
                 case .language: return Self.languages.firstIndex(of: settings.language) ?? 0
                 case .surface: return settings[.notchLiquidGlass] ? 0 : 1
+                case .display: return Self.displays.firstIndex { $0.id == settings.notchDisplay } ?? 0
+                case .sessionKeep: return Self.keepMinutes.firstIndex(of: settings.sessionKeepMinutes) ?? 0
                 }
             }
             nonmutating set {
                 switch self {
                 case .language: settings.language = Self.languages[newValue]
                 case .surface: settings[.notchLiquidGlass] = newValue == 0
+                case .display:
+                    let list = Self.displays
+                    if list.indices.contains(newValue) { settings.notchDisplay = list[newValue].id }
+                case .sessionKeep:
+                    let list = Self.keepMinutes
+                    if list.indices.contains(newValue) { settings.sessionKeepMinutes = list[newValue] }
                 }
             }
         }
@@ -324,7 +355,14 @@ final class SettingsWindow {
                 ]),
             ]
         case .notch:
-            return [Section(rows: [Row(title: L("바탕", "Surface"), kind: .choice(.surface))]),
+            return [Section(rows: [Row(title: L("노치를 표시할 디스플레이", "Show the notch on"), kind: .choice(.display)),
+                                   Row(title: L("바탕", "Surface"), kind: .choice(.surface))]),
+                    Section(header: L("세션", "Sessions"), rows: [
+                Row(title: L("쉬는 세션이 목록에 남는 시간", "How long a quiet session stays listed"),
+                    caption: L("마지막 활동 뒤, 설정 시간이 지나면 세션이 목록에서 제외. 작업 중인 세션은 유지.",
+                               "A session leaves the list this long after its last activity. Working sessions stay."),
+                    kind: .choice(.sessionKeep)),
+            ]),
                     Section(header: L("열기", "Opening"), rows: [
                 Row(title: L("전체 화면에서도 표시", "Show in full screen"),
                     caption: L("전체 화면 앱 위에도 노치 유지.", "Keeps the notch over full-screen apps."), kind: .toggle(.keepInFullScreen)),
@@ -337,6 +375,10 @@ final class SettingsWindow {
                         caption: L("Claude Code 로그인 정보로 한도를 읽어 사용량 카드에 표시.",
                                    "Shows Claude's limits in the usage card, read with Claude Code's sign-in."),
                         kind: .toggle(.claudeUsage), needs: .claude),
+                    Row(title: L("맥에서도 같은 계정 사용", "Same account on a Mac"),
+                        caption: L("맥 ClangNotch와 겹치지 않게 30분마다 확인. 끄면 5분마다.",
+                                   "Checks every 30 minutes so the Mac's ClangNotch can ask too. Off, every 5."),
+                        kind: .toggle(.claudeUsageOnMac), needs: .claude),
                 ]),
                 Section(header: L("노치에서 답하기", "Answering from the notch"), rows: [
                     Row(title: L("권한 요청과 질문에 노치에서 답하기", "Answer approvals and questions from the notch"),

@@ -48,10 +48,10 @@ extension Pill {
         var options: [(label: [String], description: [String])]
     }
 
-    /// The Mac's `expandedQuestionSize`: 55% by 62% of the screen, at most 1100 by 700.
+    /// The Mac's `expandedQuestionSize`: 55% by 62% of the notch's display, at most 1100 by 700.
     static var enlargedQuestionSize: (width: Double, height: Double) {
-        let screenWidth = Double(GetSystemMetrics(SM_CXSCREEN)) / WinText.scale
-        let screenHeight = Double(GetSystemMetrics(SM_CYSCREEN)) / WinText.scale
+        let screenWidth = Double(monitor.right - monitor.left) / WinText.scale
+        let screenHeight = Double(monitor.bottom - monitor.top) / WinText.scale
         return (min(1100, (screenWidth * 0.55).rounded()), min(700, (screenHeight * 0.62).rounded()))
     }
 
@@ -114,7 +114,7 @@ extension Pill {
     /// Sized once for the tallest question, and no taller than the open notch at its most (or the
     /// larger size's height).
     func questionHeight(_ notice: QuestionNotice) -> Double {
-        let limit = notice.enlarged ? Self.enlargedQuestionSize.height : Self.openHeight(rows: Self.maxRows, limits: 0)
+        let limit = notice.enlarged ? Self.enlargedQuestionSize.height : Self.contentHeight(rows: Self.maxRows, limits: 0)
         let body: Double
         if !notice.answerable {
             body = notice.questions.isEmpty ? questionLine
@@ -162,7 +162,7 @@ extension Pill {
     /// where the text doesn't reach.
     func customFieldColor(_ notice: QuestionNotice) -> (UInt8, UInt8, UInt8) {
         if glassAmount > 0, let frame = customFieldFrame(notice) {
-            return shown(left: Int(frame.left) - windowLeft, right: Int(frame.right) - windowLeft, top: Int(frame.top), rows: 2)
+            return shown(left: Int(frame.left) - windowLeft, right: Int(frame.right) - windowLeft, top: Int(frame.top) - windowTop, rows: 2)
         }
         guard notice.picks[notice.step]?.contains(QuestionNotice.custom) == true else { return (15, 15, 15) }
         let color = Self.pick(notice)
@@ -176,9 +176,9 @@ extension Pill {
     func customFieldFrame(_ notice: QuestionNotice) -> RECT? {
         guard let row = rowBoxes(notice).custom else { return nil }
         let box = customTextBox(row)
-        return RECT(left: Int32(windowLeft) + Int32((box.x * scale).rounded()), top: Int32((box.y * scale).rounded()),
+        return RECT(left: Int32(windowLeft) + Int32((box.x * scale).rounded()), top: Int32(windowTop) + Int32((box.y * scale).rounded()),
                     right: Int32(windowLeft) + Int32(((box.x + box.w) * scale).rounded()),
-                    bottom: Int32(((box.y + box.h) * scale).rounded()))
+                    bottom: Int32(windowTop) + Int32(((box.y + box.h) * scale).rounded()))
     }
 
     private func backBox(_ notice: QuestionNotice) -> (x: Double, y: Double, w: Double, h: Double)? {

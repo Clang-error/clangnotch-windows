@@ -83,6 +83,42 @@ extension Pill {
         return (d, along)
     }
 
+    /// The launch outline's rows, the body's included; 0 when it is off.
+    var presenceRows: Int {
+        guard presenceAlpha > 0, bodyAlpha > 0 else { return 0 }
+        return min(height, Int((shape.height + 22) * scale) + 1)
+    }
+
+    /// The Mac's `NotchPresenceLayer` line: 1.2 pt of pale blue along the body's outline, its top
+    /// edge left out, over two blue halos (shadows of 7 and 3 pt at 0.6 and 0.95), the halos'
+    /// glow going from 0.3 to full as the body breathes out.
+    func drawPresence(rows: Int) {
+        let s = scale, body = shape
+        let H = body.width * s / 2, Y = body.height * s, R = body.bottom * s, r = body.top * s
+        let cx = Double(windowWidth) / 2, reach = 22 * s, lineHalf = 0.6 * s
+        let lineTone = (191.25, 229.5, 255.0), haloTone = (51.0, 140.25, 255.0)
+        let fade = presenceAlpha * bodyAlpha, glow = 0.3 + 0.7 * breath
+        // A 1.2 pt line blurred by sigma: its peak, as `drawGlow`'s halos are matched.
+        let far = 0.6 * 1.2 / (7 * 2.5066), near = 0.95 * 1.2 / (3 * 2.5066)
+        let outer = Int(max(0, cx - H - r - reach))
+        for y in 0..<rows {
+            let py = Double(y) + 0.5
+            for x in outer..<(windowWidth - outer) {
+                let ax = abs(Double(x) + 0.5 - cx)
+                let d = Self.nearest(ax, py, H: H, Y: Y, R: R, r: r).distance
+                guard d < reach else { continue }
+                let dp = d / s
+                let halo = glow * (1 - (1 - far * exp(-dp * dp / 98)) * (1 - near * exp(-dp * dp / 18)))
+                let line = min(max(lineHalf - d + 0.5, 0), 1)
+                let a = (line + halo * (1 - line)) * fade
+                guard a > 0.002 else { continue }
+                let lr = line * fade, hr = halo * (1 - line) * fade
+                blend(x, y, r: lineTone.0 * lr + haloTone.0 * hr, g: lineTone.1 * lr + haloTone.1 * hr,
+                      b: lineTone.2 * lr + haloTone.2 * hr, a: a)
+            }
+        }
+    }
+
     func drawGlow(now: Date, rows: Int) {
         if haloScale != scale { makeHaloTables() }
         let s = scale, body = shape

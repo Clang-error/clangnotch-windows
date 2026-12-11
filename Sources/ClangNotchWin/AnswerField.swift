@@ -40,10 +40,6 @@ final class AnswerField {
         create(owner: owner)
         guard let host, let edit else { return }
         style(sizePx: sizePx, rgb: rgb)
-        // Out of screen capture when the pill is, or the glass's copy of the screen would hold it.
-        var affinity: DWORD = 0
-        GetWindowDisplayAffinity(owner, &affinity)
-        SetWindowDisplayAffinity(host, affinity)
         if !isShown {
             previous = GetForegroundWindow()
             SetWindowTextW(edit, Array(text.utf16) + [0])

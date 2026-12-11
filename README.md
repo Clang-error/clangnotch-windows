@@ -16,7 +16,7 @@
 
 The Windows version of [ClangNotch](https://github.com/Clang-error/clangnotch). It sits at the top centre of the screen like a notch and shows what Claude Code, Codex and Gemini are doing: which tool is running, whether a reply has finished, and whether one is waiting on you.
 
-Early (0.2.0): it supports the Mac app's agent features so far.
+Early (0.2.1): it supports the Mac app's agent features so far.
 
 ## Mac and Windows
 

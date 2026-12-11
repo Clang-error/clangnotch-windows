@@ -25,13 +25,15 @@ struct AgentLimits {
 /// The Claude Code account's limits, asked as the Mac's `ClaudeUsageManager` asks: with the OAuth
 /// token Claude Code keeps in `~/.claude/.credentials.json`, read and never written (Claude Code
 /// renews it while it runs; a bad write would sign it out), and not again inside a 429's wait.
-/// Every 30 minutes, not the Mac's 5: the endpoint shuts for half an hour when asked more often
-/// than every 5, and the Mac may ask for the same account. The last answer, when it was
+/// Every 5 minutes as on the Mac, or every 30 when the Mac app asks for the same account
+/// (`claudeUsageOnMac`): the endpoint shuts for half an hour when asked more often than every 5.
+/// The last answer, when it was
 /// asked and the wait persist in `%LOCALAPPDATA%\ClangNotch`, so a restart shows it and asks
 /// no sooner; the 사용량 추정 readings persist beside it.
 final class ClaudeUsage {
     private static let url = URL(string: "https://api.anthropic.com/api/oauth/usage")!
-    private static let interval: TimeInterval = 1800
+    private static let interval: TimeInterval = 300
+    private static let intervalBesideMac: TimeInterval = 1800
     private static let rateLimitBackoff: TimeInterval = 1800
     private static let rateLimitBackoffCap: TimeInterval = 7200
 
@@ -73,7 +75,7 @@ final class ClaudeUsage {
         pace = UsagePaceRules.History(series ?? [:])
     }
 
-    func poll(now: Date) {
+    func poll(now: Date, besideMac: Bool) {
         lock.lock()
         let answer = landed
         landed = nil
@@ -82,7 +84,7 @@ final class ClaudeUsage {
             asking = false
             take(answer, now: now)
         }
-        guard !asking, now >= nextAsk(now: now) else { return }
+        guard !asking, now >= nextAsk(now: now, besideMac: besideMac) else { return }
         ask(now: now)
     }
 
@@ -109,12 +111,12 @@ final class ClaudeUsage {
     }
 
     /// A spent window can't move before it resets, and a 429 holds every ask till its wait ends.
-    private func nextAsk(now: Date) -> Date {
+    private func nextAsk(now: Date, besideMac: Bool) -> Date {
         if let noTokenAt { return noTokenAt.addingTimeInterval(60) }
         if let until = saved.rateLimitedUntil, until > now { return until.addingTimeInterval(1) }
         let spent = [data?.fiveHour, data?.sevenDay].compactMap { $0 }.filter { $0.percentage >= 100 }.compactMap(\.resetsAt).max()
         if let spent, spent > now { return spent.addingTimeInterval(60) }
-        return saved.lastRequest.addingTimeInterval(Self.interval)
+        return saved.lastRequest.addingTimeInterval(besideMac ? Self.intervalBesideMac : Self.interval)
     }
 
     private func ask(now: Date) {

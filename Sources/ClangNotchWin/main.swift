@@ -23,6 +23,7 @@ let pill = Pill()
 var clicked = false
 /// Wheel turns over the notch not yet acted on, in WHEEL_DELTA units (120 a notch).
 var wheel = 0
+pill.display = settings.notchDisplay
 pill.create { hwnd, message, wParam, lParam in
     switch message {
     case UINT(WM_DESTROY): PostQuitMessage(0); return 0
@@ -258,7 +259,7 @@ func finished(_ turn: CompletedTurn, agent: ClosedWingAgent, now: Date) {
     }
     let title = window == nil ? L("확인", "OK") : goTitle(turn.sessionId)
     let notice = DoneNotice(turn: turn, agent: agent, label: label(for: turn.sessionId), window: window, buttonTitle: title, at: now)
-    if permissions.first != nil || questions.first != nil || codexQuestion != nil {
+    if permissions.first != nil || questions.first != nil || claudeAppQuestion != nil || codexQuestion != nil {
         pendingDone = notice
     } else {
         dropDone(notice, now: now)
@@ -319,7 +320,7 @@ SettingsWindow.shared.status = accountStatus
 SettingsWindow.shared.changed = { setting in
     switch setting {
     case .claude, .claudeHooks, .codex, .codexAnswers, .gemini: if !demo { hooksFollowSettings() }
-    case .keepInFullScreen, .notchLiquidGlass, .claudeUsage, .codexUsage, .geminiUsage, .allowFlagged, .allowUnread,
+    case .keepInFullScreen, .notchLiquidGlass, .claudeUsage, .claudeUsageOnMac, .codexUsage, .geminiUsage, .allowFlagged, .allowUnread,
          .checkForUpdates: break
     }
 }
@@ -441,6 +442,7 @@ func followTyping(now: Date) {
 /// ✕ or the way to the session: a question read from a session stays away.
 func dismissWait(_ notice: QuestionNotice) {
     if notice === claudeWait { claude.dismissWait(notice.requestId, in: notice.sessionId); claudeWait = nil }
+    if notice === claudeAppQuestion { dismissedClaudeQuestions.insert(notice.requestId); claudeAppQuestion = nil }
     if notice.agent == .codex { dismissedCodexQuestions.insert(notice.requestId); codexQuestion = nil }
 }
 
@@ -458,6 +460,30 @@ func followClaudeWait(now: Date) {
     notice.requestId = request.id
     notice.goTitle = goTitle(id)
     claudeWait = notice
+}
+
+/// A question the Claude app asks in its own window: no hook holds it, so, as the Mac shows a
+/// question it can't answer, it comes down to read, with the way to the app.
+var claudeAppQuestion: QuestionNotice?
+var dismissedClaudeQuestions: Set<String> = []
+/// When each session last had a question held by its hook. That question is the one the session
+/// shows pending until Claude writes the answer: it doesn't come down again to read after the pick.
+var heldClaudeQuestionAt: [String: Date] = [:]
+func followClaudeAppQuestion(now: Date) {
+    for item in questions.items { heldClaudeQuestionAt[item.notice.sessionId] = now }
+    if let (id, request) = claude.appQuestion, let held = heldClaudeQuestionAt[id], now.timeIntervalSince(held) < 10 {
+        dismissedClaudeQuestions.insert(request.id)
+    }
+    guard settings[.claude], let (id, request) = claude.appQuestion, !dismissedClaudeQuestions.contains(request.id) else {
+        claudeAppQuestion = nil
+        return
+    }
+    guard claudeAppQuestion?.requestId != request.id else { return }
+    let notice = QuestionNotice(sessionId: id, label: claude.label(for: id), questions: request.questions, input: [:], receivedAt: now)
+    notice.answerable = false
+    notice.requestId = request.id
+    notice.goTitle = goTitle(id)
+    claudeAppQuestion = notice
 }
 
 func followCodexQuestion(now: Date) {
@@ -487,7 +513,7 @@ func updateDropdown(now: Date) {
         if pill.peekDown, case .done(let notice) = pill.peek { pendingDone = notice }
         pill.drop(.permission(first), now: now)
         peekFoldAt = nil
-    } else if let question = questions.first ?? claudeWait ?? codexQuestion {
+    } else if let question = questions.first ?? claudeAppQuestion ?? claudeWait ?? codexQuestion {
         if pill.peekDown, case .question(let shown) = pill.peek, shown === question { return }
         if pill.peekDown, case .done(let notice) = pill.peek { pendingDone = notice }
         pill.drop(.question(question), now: now)
@@ -619,7 +645,8 @@ while true {
         let lines = -wheel / 40
         wheel += lines * 40
         if pill.peekDown, case .permission(let notice) = pill.peek, lines != 0 { pill.scrollPermission(notice, by: lines) }
-        if !pill.peekDown { wheel = 0 }
+        if pill.isOpen, lines != 0 { pill.scrollList(by: lines) }
+        if !pill.peekDown, !pill.isOpen { wheel = 0 }
     }
     if trayClicked {
         trayClicked = false
@@ -644,6 +671,8 @@ while true {
     }
     if now.timeIntervalSince(lastPoll) >= 0.5 {
         lastPoll = now
+        pill.announcing = now.timeIntervalSince(launched) < 4.6
+        pill.display = settings.notchDisplay
         pill.followDpi()
         Motion.read()
         pill.hidden = !settings[.keepInFullScreen] && FullScreen.covers(pill.hwnd)
@@ -670,7 +699,7 @@ while true {
                     permissions.receive(held, now: now)
                 }
             }
-            if settings[.claude], settings[.claudeUsage] { claudeUsage.poll(now: now) }
+            if settings[.claude], settings[.claudeUsage] { claudeUsage.poll(now: now, besideMac: settings[.claudeUsageOnMac]) }
             questions.poll(now: now) { claude.asking(in: $0) }
             if settings[.codex], settings[.codexAnswers] {
                 codexSleeps.poll(codex: codex, now: now) { codexAnswers.queue($1, sessionId: $0, requestId: "") }
@@ -685,6 +714,7 @@ while true {
                 trace?.write(Data("\(ISO8601DateFormatter().string(from: result.started)) codex answer \(result.requestId.prefix(13)) sent \(result.sent) in \(String(format: "%.1f", result.finished.timeIntervalSince(result.started)))s, seen \(String(format: "%.1f", now.timeIntervalSince(result.finished)))s later\n".utf8))
             }
             followClaudeWait(now: now)
+            followClaudeAppQuestion(now: now)
             followCodexQuestion(now: now)
             permissions.poll(now: now) { claude.toolLanded(in: $0.sessionId, tool: $0.toolName, since: $0.receivedAt) }
             updateDropdown(now: now)

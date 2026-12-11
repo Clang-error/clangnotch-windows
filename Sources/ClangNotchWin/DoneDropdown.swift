@@ -68,7 +68,7 @@ extension Pill {
 
     /// The cursor over a box, in DIPs.
     func hovering(_ box: (x: Double, y: Double, w: Double, h: Double)) -> Bool {
-        Self.inside(box, Double(Int(cursor.x) - windowLeft) / scale, Double(cursor.y) / scale)
+        Self.inside(box, Double(Int(cursor.x) - windowLeft) / scale, Double(Int(cursor.y) - windowTop) / scale)
     }
 
     func drawPeek(_ notice: DoneNotice, alpha: Double, now: Date) {
