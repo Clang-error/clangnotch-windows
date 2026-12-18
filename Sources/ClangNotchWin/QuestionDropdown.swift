@@ -12,19 +12,9 @@ import WinSDK
 /// The 크기 손잡이 in the bottom right corner makes it about 55% by 62% of the screen with everything
 /// under the first row 1.4 times the size (`k`), and back.
 extension Pill {
-    private static let orange = (255.0, 149.0, 0.0)
-    private static let claude = (230.0, 102.0, 25.0)
-    /// The Codex glow's blue, the Mac's colour for a Codex question.
-    private static let codex = (51.0, 127.5, 255.0)
-
-    private static func accent(_ notice: QuestionNotice) -> (Double, Double, Double) {
-        notice.agent == .codex ? codex : claude
-    }
-
-    /// The picks' colour: the Mac's orange for Claude, the Codex blue for Codex.
-    private static func pick(_ notice: QuestionNotice) -> (Double, Double, Double) {
-        notice.agent == .codex ? codex : orange
-    }
+    /// 질문 and the picks in the waiting colour, whoever asks.
+    private static func accent(_ notice: QuestionNotice) -> (Double, Double, Double) { Pill.waiting }
+    private static func pick(_ notice: QuestionNotice) -> (Double, Double, Double) { Pill.waiting }
     private static let sessionTop = 32.0 + 8
 
     /// The Mac's `questionScale`: 1.4 for the question made larger with the 크기 손잡이.
@@ -32,12 +22,11 @@ extension Pill {
         if case .question(let notice)? = peek, notice.enlarged { return 1.4 }
         return 1
     }
-    private var sessionLine: Double { 20 * k }
+    private var sessionLine: Double { 14 * k }
     private var groupLine: Double { 14 * k }
-    /// The 완료 드롭다운's headline: 12.5 pt at 80%.
-    private var questionLine: Double { 15 * k }
-    private var labelLine: Double { 17 * k }
-    private var descriptionLine: Double { 15 * k }
+    private var questionLine: Double { 17 * k }
+    private var labelLine: Double { 15 * k }
+    private var descriptionLine: Double { 14 * k }
     private var footerHeight: Double { 28 * k }
     /// 직접 입력's row: one line, as an option without a description.
     private var customHeight: Double { 16 * k + labelLine }
@@ -79,10 +68,10 @@ extension Pill {
         let inner = width - (24 + 12 + 8) * k
         let layouts = notice.questions.map { question in
             QuestionLayout(
-                question: WinText.wrap(question.question, .ui(nil), size: 12.5 * k, width: width, lines: 4),
+                question: WinText.wrap(question.question, .ui(.semibold), size: 13 * k, width: width, lines: 4),
                 options: question.options.map { option in
-                    (WinText.wrap(option.label, .ui(.medium), size: 13 * k, width: inner, lines: 2),
-                     option.description.isEmpty ? [] : WinText.wrap(option.description, .ui(nil), size: 12 * k, width: inner, lines: 2))
+                    (WinText.wrap(option.label, .ui(.medium), size: 11.5 * k, width: inner, lines: 2),
+                     option.description.isEmpty ? [] : WinText.wrap(option.description, .ui(nil), size: 10.5 * k, width: inner, lines: 2))
                 })
         }
         questionLines = (notice, scale, k, layouts)
@@ -152,7 +141,7 @@ extension Pill {
 
     /// Where the typed text sits in 직접 입력's row: after the mark, before ↩ 보내기.
     private func customTextBox(_ box: (x: Double, y: Double, w: Double, h: Double)) -> (x: Double, y: Double, w: Double, h: Double) {
-        let left = box.x + 32 * k, hint = Double(WinText.width(Self.sendHint, .ui(nil), size: 11 * k))
+        let left = box.x + 32 * k, hint = Double(WinText.width(Self.sendHint, .ui(nil), size: 10.5 * k))
         return (left, box.y + 2 * k, box.x + box.w - 20 * k - hint - left, box.h - 4 * k)
     }
 
@@ -170,7 +159,7 @@ extension Pill {
     }
 
     /// The text's size in 직접 입력, in pixels, for the text box.
-    var customFieldSize: Int { Int((13 * k * scale).rounded()) }
+    var customFieldSize: Int { Int((11.5 * k * scale).rounded()) }
 
     /// The text box's place on screen, in pixels, while the row is being typed in.
     func customFieldFrame(_ notice: QuestionNotice) -> RECT? {
@@ -183,19 +172,19 @@ extension Pill {
 
     private func backBox(_ notice: QuestionNotice) -> (x: Double, y: Double, w: Double, h: Double)? {
         guard notice.step > 0 else { return nil }
-        let w = Double(WinText.width(L("이전", "Back"), .ui(.semibold), size: 12 * k)) + 33 * k
+        let w = Double(WinText.width(L("이전", "Back"), .ui(.semibold), size: 11.5 * k)) + 33 * k
         return (questionLeft, footerTop(notice), w, footerHeight)
     }
 
     private func goBox(_ notice: QuestionNotice, title: String) -> (x: Double, y: Double, w: Double, h: Double) {
-        let w = Double(WinText.width(title, .ui(.semibold), size: 12.5)) + 46
+        let w = Double(WinText.width(title, .ui(.semibold), size: 11.5)) + 46
         return (questionRight - w, footerTop(notice), w, footerHeight)
     }
 
     private func nextBox(_ notice: QuestionNotice, before go: (x: Double, y: Double, w: Double, h: Double))
         -> (x: Double, y: Double, w: Double, h: Double)? {
         guard notice.questions[notice.step].multiSelect else { return nil }
-        let w = Double(WinText.width(nextTitle(notice), .ui(.semibold), size: 12 * k)) + 28 * k
+        let w = Double(WinText.width(nextTitle(notice), .ui(.semibold), size: 11.5 * k)) + 28 * k
         return (go.x - 8 * k - w, footerTop(notice), w, footerHeight)
     }
 
@@ -259,18 +248,17 @@ extension Pill {
         // one after another.
         opacity = alpha
 
-        // The session: its name at full ink, the folder beside it dimmer, or the folder alone.
+        // The asking session in a small grey line, as the Mac's `questionHeader`.
         let label = notice.label, hasTitle = !(label.title ?? "").isEmpty
         var x = questionLeft
         let sessionMid = Self.sessionTop + sessionLine / 2
         if let title = label.title, hasTitle {
-            let w = min(Double(WinText.width(title, .ui(.semibold), size: 15 * k)), questionRight - x)
-            text(title, .ui(.semibold), size: 15 * k, x: x, clip: w + 1, y: sessionMid, rgb: Pill.white, alpha: 1)
+            let w = min(Double(WinText.width(title, .ui(.semibold), size: 11 * k)), questionRight - x)
+            text(title, .ui(.semibold), size: 11 * k, x: x, clip: w + 1, y: sessionMid, rgb: Pill.white, alpha: 0.7)
             x += w + 6 * k
         }
         if !label.folder.isEmpty, x < questionRight {
-            text(label.folder, .ui(hasTitle ? nil : .semibold), size: 15 * k, x: x, clip: questionRight - x, y: sessionMid,
-                 rgb: Pill.white, alpha: hasTitle ? 0.7 : 1)
+            text(label.folder, .ui(nil), size: 11 * k, x: x, clip: questionRight - x, y: sessionMid, rgb: Pill.white, alpha: 0.5)
         }
         if hasResizeHandle(notice) { drawResizeHandle(notice) }
 
@@ -284,12 +272,12 @@ extension Pill {
         // The question.
         var y = questionTop(notice)
         if question.multiSelect {
-            text(L("\(question.header) (복수 선택)", "\(question.header) (multiple choice)"), .ui(.semibold), size: 10.5 * k,
-                 x: questionLeft, clip: width, y: y + groupLine / 2, rgb: Self.pick(notice), alpha: 1)
+            text(L("\(question.header) (복수 선택)", "\(question.header) (multiple choice)"), .ui(nil), size: 10.5 * k,
+                 x: questionLeft, clip: width, y: y + groupLine / 2, rgb: Pill.white, alpha: 0.5)
             y += groupLine + 4 * k
         }
         for line in layout.question {
-            text(line, .ui(nil), size: 12.5 * k, x: questionLeft, clip: width, y: y + questionLine / 2, rgb: Pill.white, alpha: 0.8)
+            text(line, .ui(.semibold), size: 13 * k, x: questionLeft, clip: width, y: y + questionLine / 2, rgb: Pill.white, alpha: 1)
             y += questionLine
         }
         y += 8 * k
@@ -317,19 +305,19 @@ extension Pill {
             roundRect(back.x, back.y, back.w, back.h, radius: 10 * k, fill: hovering(back) ? (Pill.white, 0.06) : nil,
                       stroke: (Pill.white, 0.22))
             chevron(x: back.x + 10 * k, y: mid)
-            text(L("이전", "Back"), .ui(.semibold), size: 12 * k, x: back.x + 23 * k, clip: back.w, y: mid, rgb: Pill.white, alpha: 0.75)
+            text(L("이전", "Back"), .ui(.semibold), size: 11.5 * k, x: back.x + 23 * k, clip: back.w, y: mid, rgb: Pill.white, alpha: 0.75)
         } else if !notice.allowsCustom {
             // With 직접 입력 there are no other answers to give elsewhere.
             let name = notice.agent == .codex ? "Codex" : "Claude"
-            text(L("다른 답은 \(name)에서", "Other answers in \(name)"), .ui(nil), size: 11.5 * k, x: questionLeft, clip: width / 2, y: mid,
-                 rgb: Pill.white, alpha: 0.4)
+            text(L("다른 답은 \(name)에서", "Other answers in \(name)"), .ui(.medium), size: 10.5 * k, x: questionLeft, clip: width / 2, y: mid,
+                 rgb: Pill.white, alpha: 0.5)
         }
         let go = goBox(notice, title: goTitle)
         if let next = nextBox(notice, before: go) {
             let ready = nextReady(notice)
             roundRect(next.x, next.y, next.w, next.h, radius: 10 * k, fill: ready ? (Self.pick(notice), 1) : (Pill.white, 0.08), stroke: nil)
-            let title = nextTitle(notice), w = Double(WinText.width(title, .ui(.semibold), size: 12 * k))
-            text(title, .ui(.semibold), size: 12 * k, x: next.x + (next.w - w) / 2, clip: w + 2, y: mid,
+            let title = nextTitle(notice), w = Double(WinText.width(title, .ui(.semibold), size: 11.5 * k))
+            text(title, .ui(.semibold), size: 11.5 * k, x: next.x + (next.w - w) / 2, clip: w + 2, y: mid,
                  rgb: ready ? (0, 0, 0) : Pill.white, alpha: ready ? 1 : 0.4)
         }
         drawGo(go, title: goTitle, mid: mid)
@@ -341,12 +329,12 @@ extension Pill {
     private func drawGo(_ go: (x: Double, y: Double, w: Double, h: Double), title: String, mid: Double) {
         roundRect(go.x, go.y, go.w, go.h, radius: 10 * k, fill: (Pill.white, hovering(go) ? 0.18 : 0.12), stroke: nil)
         terminalGlyph(x: go.x + 14, y: mid)
-        text(title, .ui(.semibold), size: 12.5, x: go.x + 32, clip: go.w, y: mid, rgb: Pill.white, alpha: 1)
+        text(title, .ui(.semibold), size: 11.5, x: go.x + 32, clip: go.w, y: mid, rgb: Pill.white, alpha: 1)
     }
 
     /// Every question with its options as a dotted list, then where to answer and the way there.
     private func drawListed(_ notice: QuestionNotice, alpha: Double) {
-        let width = questionRight - questionLeft, limit = footerTop(notice) - 10 * k, accent = Self.accent(notice)
+        let width = questionRight - questionLeft, limit = footerTop(notice) - 10 * k
         var y = questionTop(notice)
         let name = notice.agent == .codex ? "Codex" : "Claude"
         if notice.questions.isEmpty {
@@ -363,11 +351,11 @@ extension Pill {
             }
             if notice.questions.count > 1 || question.multiSelect {
                 let header = question.multiSelect ? L("\(question.header) (복수 선택)", "\(question.header) (multiple choice)") : question.header
-                text(header, .ui(.semibold), size: 10.5 * k, x: questionLeft, clip: width, y: y + groupLine / 2, rgb: accent, alpha: 1)
+                text(header, .ui(nil), size: 10.5 * k, x: questionLeft, clip: width, y: y + groupLine / 2, rgb: Pill.white, alpha: 0.5)
                 y += groupLine + 4 * k
             }
             for line in layout.question where y + questionLine <= limit {
-                text(line, .ui(nil), size: 12.5 * k, x: questionLeft, clip: width, y: y + questionLine / 2, rgb: Pill.white, alpha: 0.8)
+                text(line, .ui(.semibold), size: 13 * k, x: questionLeft, clip: width, y: y + questionLine / 2, rgb: Pill.white, alpha: 1)
                 y += questionLine
             }
             y += 8 * k
@@ -378,13 +366,13 @@ extension Pill {
                 let textX = questionLeft + 9 * k
                 for (lineIndex, label) in option.label.enumerated() where y + labelLine <= limit {
                     if lineIndex == 0 { dot(x: questionLeft + 2 * k, y: y + labelLine / 2, radius: 2 * k, rgb: Pill.white, alpha: 0.5) }
-                    text(label, .ui(nil), size: 13 * k, x: textX, clip: questionRight - textX, y: y + labelLine / 2, rgb: Pill.white, alpha: 0.85)
+                    text(label, .ui(.semibold), size: 10 * k, x: textX, clip: questionRight - textX, y: y + labelLine / 2, rgb: Pill.white, alpha: 0.9)
                     y += labelLine
                 }
                 if !option.description.isEmpty { y += 2 * k }
                 for description in option.description where y + descriptionLine <= limit {
-                    text(description, .ui(nil), size: 12 * k, x: textX, clip: questionRight - textX, y: y + descriptionLine / 2,
-                         rgb: Pill.white, alpha: 0.5)
+                    text(description, .ui(nil), size: 10 * k, x: textX, clip: questionRight - textX, y: y + descriptionLine / 2,
+                         rgb: Pill.white, alpha: 0.6)
                     y += descriptionLine
                 }
             }
@@ -393,8 +381,8 @@ extension Pill {
         opacity = alpha
         let mid = footerTop(notice) + footerHeight / 2
         if !notice.questions.isEmpty {
-            text(L("\(name)에서 답하기", "Answer in \(name)"), .ui(nil), size: 11.5 * k, x: questionLeft, clip: width / 2, y: mid,
-                 rgb: Pill.white, alpha: 0.4)
+            text(L("\(name)에서 답하기", "Answer in \(name)"), .ui(.medium), size: 10.5 * k, x: questionLeft, clip: width / 2, y: mid,
+                 rgb: Pill.white, alpha: 0.5)
         }
         drawGo(goBox(notice, title: notice.goTitle), title: notice.goTitle, mid: mid)
     }
@@ -408,12 +396,12 @@ extension Pill {
         mark(x: box.x + 12 * k, y: line, multiSelect: question.multiSelect, picked: on, color: color)
         let textX = box.x + 32 * k, clip = box.x + box.w - 12 * k - textX
         for label in option.label {
-            text(label, .ui(.medium), size: 13 * k, x: textX, clip: clip, y: line, rgb: Pill.white, alpha: 1)
+            text(label, .ui(.medium), size: 11.5 * k, x: textX, clip: clip, y: line, rgb: Pill.white, alpha: 1)
             line += labelLine
         }
         line += 2 * k - labelLine / 2 + descriptionLine / 2
         for description in option.description {
-            text(description, .ui(nil), size: 12 * k, x: textX, clip: clip, y: line, rgb: Pill.white, alpha: 0.5)
+            text(description, .ui(nil), size: 10.5 * k, x: textX, clip: clip, y: line, rgb: Pill.white, alpha: 0.5)
             line += descriptionLine
         }
     }
@@ -432,11 +420,11 @@ extension Pill {
         }
         let field = customTextBox(box)
         if editing {
-            let hint = Self.sendHint, w = Double(WinText.width(hint, .ui(nil), size: 11 * k))
-            text(hint, .ui(nil), size: 11 * k, x: box.x + box.w - 12 * k - w, clip: w + 2, y: mid, rgb: Pill.white, alpha: 0.35)
+            let hint = Self.sendHint, w = Double(WinText.width(hint, .ui(nil), size: 10.5 * k))
+            text(hint, .ui(nil), size: 10.5 * k, x: box.x + box.w - 12 * k - w, clip: w + 2, y: mid, rgb: Pill.white, alpha: 0.5)
         } else {
             let typed = notice.customText[notice.step] ?? ""
-            text(typed.isEmpty ? L("직접 입력…", "Type an answer…") : typed, .ui(.medium), size: 13 * k, x: field.x,
+            text(typed.isEmpty ? L("직접 입력…", "Type an answer…") : typed, .ui(.medium), size: 11.5 * k, x: field.x,
                  clip: box.x + box.w - 12 * k - field.x, y: mid, rgb: Pill.white, alpha: typed.isEmpty ? 0.5 : 1)
         }
     }

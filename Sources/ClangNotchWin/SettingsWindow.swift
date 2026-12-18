@@ -378,6 +378,10 @@ final class SettingsWindow {
                     caption: L("마지막 활동 뒤, 설정 시간이 지나면 세션이 목록에서 제외. 작업 중인 세션은 유지.",
                                "A session leaves the list this long after its last activity. Working sessions stay."),
                     kind: .choice(.sessionKeep)),
+                Row(title: L("채팅 질문 감지", "Detect questions in chat"),
+                    caption: L("답변이 질문으로 끝나면 '확인 필요' 드롭다운과 NEEDS YOU 카드에 표시.",
+                               "Show a Needs reply dropdown and NEEDS YOU card when a reply ends with a question."),
+                    kind: .toggle(.detectChatQuestions)),
             ]),
                     Section(header: L("열기", "Opening"), rows: [
                 Row(title: L("전체 화면에서도 표시", "Show in full screen"),

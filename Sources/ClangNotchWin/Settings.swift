@@ -7,6 +7,7 @@ enum Setting: String, CaseIterable {
     case codex, codexUsage, codexAnswers
     case gemini, geminiUsage
     case keepInFullScreen, notchLiquidGlass
+    case detectChatQuestions
     case sounds, muteWhenLocked
     case allowFlagged, allowUnread
     case checkForUpdates

@@ -2,18 +2,21 @@ import Foundation
 import WinSDK
 
 /// The Mac's NEEDS YOU 카드, on top of the open notch: what the dropdowns would bring down once it
-/// closes. The agent's colour bleeds in from the top left and runs down a rail; the head says NEEDS
+/// closes. The waiting colour bleeds in from the top left and runs down a rail; the head says NEEDS
 /// YOU with ✕, which sends it away. A question shows one step at a time with its options, picked
 /// here when the notch can answer it (a single pick goes on by itself, a multi-select one with 다음
 /// or 보내기) and only listed when it can't. A permission request shows the tool and what it runs;
 /// it is allowed from its dropdown, so the card only offers the way to the session, as for Claude's
-/// own permission prompt (Needs OK).
+/// own permission prompt (Needs OK). A question asked in chat shows the session, 채팅으로 질문, the
+/// question and its first choices, and the way to the session.
 extension Pill {
     enum Needs {
         case question(QuestionNotice)
         case permission(PermissionNotice, go: String)
         /// Claude's own permission prompt, which no hook holds.
         case claudePrompt(sessionId: String, go: String)
+        /// A question asked in chat (`ChatQuestions`).
+        case chat(ChatQuestion)
     }
 
     private static var promptLine: String { L("Claude에서 권한 확인", "Review the permission in Claude") }
@@ -34,7 +37,8 @@ extension Pill {
     /// Text starts past the rail.
     private var needsTextLeft: Double { needsLeft + 18 }
 
-    private static func needsTone(_ agent: ClosedWingAgent) -> (Double, Double, Double) { glowColors(agent).bright }
+    private static let needsTone = Pill.waiting
+    private static let needsNameLine = 17.0
 
     /// The question's lines and each option's label, wrapped once per step.
     private func needsLines(_ notice: QuestionNotice) -> (question: [String], options: [String]) {
@@ -50,6 +54,17 @@ extension Pill {
             let name = notice.agent == .codex ? "Codex" : "Claude"
             lines.question = [L("\(name)에서 확인", "See \(name)")]
         }
+        needsCache = (key, lines)
+        return lines
+    }
+
+    /// A chat question's lines and its first three choices, one line each.
+    private func needsLines(_ item: ChatQuestion) -> (question: [String], options: [String]) {
+        let key = "chat|\(item.id)|\(scale)"
+        if let kept = needsCache, kept.key == key { return kept.lines }
+        let width = needsRight - 14 - needsTextLeft
+        let lines = (WinText.wrap(item.question, .ui(.medium), size: 12.5, width: width, lines: 3),
+                     item.choices.prefix(3).map { WinText.wrap($0, .ui(nil), size: 11.5, width: width, lines: 1).first ?? "" })
         needsCache = (key, lines)
         return lines
     }
@@ -73,6 +88,10 @@ extension Pill {
                 + Self.needsFooter + Self.needsBottom
         case .claudePrompt?:
             return Self.needsBodyTop + Self.needsQuestionLine + 10 + Self.needsFooter + Self.needsBottom
+        case .chat(let item)?:
+            let lines = needsLines(item)
+            return Self.needsBodyTop + Self.needsNameLine + 4 + Double(lines.question.count) * Self.needsQuestionLine
+                + Double(lines.options.count) * 16 + 10 + Self.needsFooter + Self.needsBottom
         }
     }
 
@@ -104,6 +123,8 @@ extension Pill {
             }
         case .permission(_, let title), .claudePrompt(_, let title):
             go = title
+        case .chat(let item):
+            go = item.goTitle
         }
         if !go.isEmpty {
             boxes.append((.open, (needsTextLeft - 6, footerTop, Double(WinText.width(go, .ui(.semibold), size: 12.5)) + 46, Self.needsFooter)))
@@ -129,8 +150,9 @@ extension Pill {
         switch needs {
         case .question(let notice): agent = notice.agent
         case .permission, .claudePrompt: agent = .claude
+        case .chat(let item): agent = item.agent
         }
-        let tone = Self.needsTone(agent)
+        let tone = Self.needsTone
         roundRect(left, top, right - left, height, radius: 14, fill: (Pill.white, 0.05), stroke: (Pill.white, 0.08))
         // The agent's colour from the top left corner.
         let s = scale
@@ -197,12 +219,44 @@ extension Pill {
         case .claudePrompt:
             text(Self.promptLine, .ui(.semibold), size: 13, x: needsTextLeft, clip: width, y: y + Self.needsQuestionLine / 2,
                  rgb: Pill.white, alpha: 0.92)
+        case .chat(let item):
+            // The session, then 채팅으로 질문 on a faint capsule of the waiting colour.
+            let mid = y + Self.needsNameLine / 2
+            var x = needsTextLeft
+            let hasTitle = !(item.label.title ?? "").isEmpty
+            if let title = item.label.title, hasTitle {
+                let w = min(Double(WinText.width(title, .ui(.semibold), size: 12)), right - 14 - x)
+                text(title, .ui(.semibold), size: 12, x: x, clip: w + 1, y: mid, rgb: Pill.white, alpha: 1)
+                x += w + 6
+            }
+            if !item.label.folder.isEmpty, x < right - 14 {
+                let face: WinText.Face = .ui(hasTitle ? nil : .semibold)
+                let w = min(Double(WinText.width(item.label.folder, face, size: 12)), right - 14 - x)
+                text(item.label.folder, face, size: 12, x: x, clip: w + 1, y: mid, rgb: Pill.white, alpha: hasTitle ? 0.5 : 1)
+                x += w + 6
+            }
+            let tag = L("채팅으로 질문", "Asked in chat"), tagWidth = Double(WinText.width(tag, .ui(.semibold), size: 9.5)) + 12
+            if x + tagWidth <= right - 14 {
+                roundRect(x, mid - 8, tagWidth, 16, radius: 8, fill: (tone, 0.14), stroke: nil)
+                text(tag, .ui(.semibold), size: 9.5, x: x + 6, clip: tagWidth - 6, y: mid, rgb: tone, alpha: 1)
+            }
+            y += Self.needsNameLine + 4
+            let lines = needsLines(item)
+            for line in lines.question {
+                text(line, .ui(.medium), size: 12.5, x: needsTextLeft, clip: width, y: y + Self.needsQuestionLine / 2, rgb: Pill.white, alpha: 0.92)
+                y += Self.needsQuestionLine
+            }
+            for line in lines.options {
+                text(line, .ui(nil), size: 11.5, x: needsTextLeft, clip: width, y: y + 8, rgb: Pill.white, alpha: 0.7)
+                y += 16
+            }
         }
         for (hit, box) in boxes where hit == .open {
             let title: String
             switch needs {
             case .question(let notice): title = notice.goTitle
             case .permission(_, let go), .claudePrompt(_, let go): title = go
+            case .chat(let item): title = item.goTitle
             }
             roundRect(box.x, box.y, box.w, box.h, radius: 10, fill: (Pill.white, hovering(box) ? 0.18 : 0.12), stroke: nil)
             terminalGlyph(x: box.x + 14, y: box.y + box.h / 2)

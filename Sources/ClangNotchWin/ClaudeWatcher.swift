@@ -89,6 +89,9 @@ final class ClaudeWatcher {
         sessions[id] = session
     }
 
+    /// When the oldest subagent still running started: the wing's time once the turn has ended.
+    var subagentStart: Date? { sessions.values.flatMap(\.subagents).compactMap(\.startTime).min() }
+
     var needsPermission: Bool { sessions.values.contains { $0.state.needsPermission } }
 
     /// The sessions with Claude's own permission prompt up (Needs OK).
@@ -150,7 +153,7 @@ final class ClaudeWatcher {
             }
             return (SessionRow(id: id, agent: .claude, name: folder, model: ModelName.short(state.model),
                                app: Self.appName(state.entrypoint), activity: activity, working: state.isActive,
-                               subagents: session.subagents),
+                               waiting: state.isAwaitingInput, subagents: session.subagents),
                     state.lastUpdateTime ?? .distantPast)
         }
     }

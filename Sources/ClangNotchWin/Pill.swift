@@ -135,14 +135,20 @@ final class Pill {
         case permission(PermissionNotice)
         /// 질문 드롭다운 (`QuestionDropdown.swift`).
         case question(QuestionNotice)
+        /// 확인 필요 드롭다운 (`ChatQuestions.swift`).
+        case chat(ChatQuestion)
     }
 
-    enum DropdownHit: Equatable { case close, open, terminal, deny, allow, expand, option(Int), custom, back, next, resize }
+    enum DropdownHit: Equatable {
+        case close, open, terminal, deny, allow, expand, option(Int), custom, back, next, resize
+        /// The 확인 필요 드롭다운's 확인, then the two ways to close it took.
+        case confirm, clearNotice, closeOnly
+    }
 
     /// A request waits on this dropdown: it stays down until answered.
     var holdsRequest: Bool {
         switch peek {
-        case .permission, .question: return true
+        case .permission, .question, .chat: return true
         case .done, nil: return false
         }
     }
@@ -168,6 +174,8 @@ final class Pill {
     var permissionScroll: (id: Foundation.UUID, first: Int, seenEnd: Bool)?
     /// And the 질문 드롭다운's.
     var questionLines: (notice: QuestionNotice, scale: Double, k: Double, layouts: [QuestionLayout])?
+    /// And the 확인 필요 드롭다운's.
+    var chatLines: (item: ChatQuestion, scale: Double, layout: ChatLayout)?
     /// Open, or a dropdown down: what the body springs toward.
     var isExpanded: Bool { isOpen || peekDown }
 
@@ -177,6 +185,8 @@ final class Pill {
     var glowAlpha = 0.0
     /// Whose colours the glow takes, Codex first as the Mac lays them; set by the caller.
     var glowAgents: [ClosedWingAgent] = [.claude]
+    /// A dropdown waits on the user: the glow takes the waiting colour, as the Mac's does.
+    var glowWaiting = false
     /// Seconds since a new tool's name sent a streak along the outline.
     var toolWipe: Double?
     /// The halos' strength by distance from the outline, in quarter pixels, for `haloScale`.
@@ -201,6 +211,35 @@ final class Pill {
         didSet {
             guard hidden != oldValue, let hwnd else { return }
             ShowWindow(hwnd, hidden ? SW_HIDE : SW_SHOWNOACTIVATE)
+        }
+    }
+
+    /// The notch back over another app's window on its body, as the Mac's sits above every app: one
+    /// kept on top that came forward after it, or one put over it once it was pushed out of the
+    /// always-on-top windows. Menus, tool windows, owned popups and this app's own windows are left
+    /// alone.
+    func keepOnTop() {
+        guard let hwnd, !hidden else { return }
+        var covered = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & LONG_PTR(WS_EX_TOPMOST) == 0
+        var body = hitBox
+        let me = GetCurrentProcessId()
+        var above = GetWindow(hwnd, UINT(GW_HWNDPREV))
+        var looked = 0
+        while !covered, let window = above, looked < 512 {
+            looked += 1
+            above = GetWindow(window, UINT(GW_HWNDPREV))
+            var pid: DWORD = 0
+            GetWindowThreadProcessId(window, &pid)
+            let style = GetWindowLongPtrW(window, GWL_EXSTYLE)
+            var cloaked: DWORD = 0
+            DwmGetWindowAttribute(window, DWORD(14) /* DWMWA_CLOAKED */, &cloaked, DWORD(MemoryLayout<DWORD>.size))
+            guard pid != me, IsWindowVisible(window), cloaked == 0, GetWindow(window, UINT(GW_OWNER)) == nil,
+                  style & LONG_PTR(WS_EX_TOOLWINDOW) == 0 else { continue }
+            var rect = RECT(), overlap = RECT()
+            if GetWindowRect(window, &rect), IntersectRect(&overlap, &rect, &body) { covered = true }
+        }
+        if covered {
+            SetWindowPos(hwnd, HWND(bitPattern: -1) /* TOPMOST */, 0, 0, 0, 0, UINT(SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE))
         }
     }
 
@@ -394,6 +433,7 @@ final class Pill {
         case .done(let notice): return peekHeight(notice)
         case .permission(let notice): return permissionHeight(notice)
         case .question(let notice): return questionHeight(notice)
+        case .chat(let item): return chatHeight(item)
         }
     }
 
@@ -405,6 +445,7 @@ final class Pill {
         case .done(let notice): return doneHit(notice, x: x, y: y)
         case .permission(let notice): return permissionHit(notice, x: x, y: y)
         case .question(let notice): return questionHit(notice, x: x, y: y)
+        case .chat(let item): return chatHit(item, x: x, y: y)
         }
     }
 
@@ -680,6 +721,7 @@ final class Pill {
             case .done(let notice): drawPeek(notice, alpha: alpha, now: now)
             case .permission(let notice): drawPermission(notice, alpha: alpha, now: now)
             case .question(let notice): drawQuestion(notice, alpha: alpha, now: now)
+            case .chat(let item): drawChat(item, alpha: alpha, now: now)
             case nil: drawOpen(alpha: alpha)
             }
         }
@@ -706,15 +748,13 @@ final class Pill {
     }
 
     static let white = (255.0, 255.0, 255.0)
-    private static let doneBlue = (64.0, 140.0, 255.0)
+    /// The Mac's `NotchPalette`: colour in the notch means a state, never an agent.
+    static let waiting = (255.0, 188.7, 61.2)
+    static let danger = (255.0, 84.15, 76.5)
+    static let done = (81.6, 214.2, 127.5)
 
-    static func tone(_ agent: ClosedWingAgent) -> (Double, Double, Double) {
-        switch agent {
-        case .claude: return (230, 102, 26)
-        case .codex: return (51, 128, 255)
-        case .gemini: return (140, 120, 255)
-        }
-    }
+    /// A working agent's colour, its glow's (`glowColors`).
+    static func tone(_ agent: ClosedWingAgent) -> (Double, Double, Double) { glowColors(agent).glow }
 
     private func draw(_ part: ClosedWingPart, at x: Double, width: Double, now: Date) {
         let mid = Self.pillHeight / 2
@@ -737,10 +777,10 @@ final class Pill {
             opacity = shown
             if let wipe { streak(over: x, width: width, y: mid, progress: wipe, rgb: Self.tone(tone)) }
         case .doneText:
-            text("Done", .ui(.medium), size: 10, x: x, clip: width, y: mid, rgb: Self.doneBlue, alpha: 1)
+            text("Done", .ui(.medium), size: 10, x: x, clip: width, y: mid, rgb: Self.done, alpha: 1)
         case .check:
-            ring(x: x + width / 2, y: mid, radius: 6.5, rgb: Self.doneBlue)
-            text("\u{2713}", .ui(.semibold), size: 9, x: x + 3.5, clip: width, y: mid, rgb: Self.doneBlue, alpha: 1)
+            ring(x: x + width / 2, y: mid, radius: 6.5, rgb: Self.done)
+            text("\u{2713}", .ui(.semibold), size: 9, x: x + 3.5, clip: width, y: mid, rgb: Self.done, alpha: 1)
         case .time(let start, _, _):
             if let start {
                 let label = Self.elapsed(now.timeIntervalSince(start))
@@ -752,8 +792,8 @@ final class Pill {
         case .spinner:
             spinner(x: x + width / 2, y: mid, now: now)
         case .answer, .needsOK:
-            let label = part == .needsOK ? "Needs OK" : "Answer"
-            text(label, .ui(.semibold), size: 9, x: x + 4, clip: width - 4, y: mid, rgb: Self.white, alpha: 0.9)
+            text(part == .needsOK ? "Needs OK" : "Answer", .ui(.semibold), size: 10, x: x, clip: width + 1, y: mid,
+                 rgb: Self.waiting, alpha: 1)
         case .geminiMark:
             // The small Gemini icon at the outer end of Claude's wing when all three work.
             draw(AgentIcon.of(.gemini), x: x + width / 2, y: mid, size: width)

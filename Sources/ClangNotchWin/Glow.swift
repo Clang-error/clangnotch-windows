@@ -7,13 +7,12 @@ import Foundation
 /// once (`ClosedNotchToolTransitionWipe`), and a surface springing out sends a ripple of the
 /// outline out of it (`ClosedNotchJellyRipple`).
 extension Pill {
-    /// An agent's glow and bright colours (the Mac's `claudeGlowColor`, `codexGlowColor` and
-    /// Gemini's first tone, its blue).
+    /// An agent's glow and bright colours, the Mac's `GlowTone.work`.
     static func glowColors(_ agent: ClosedWingAgent) -> (glow: (Double, Double, Double), bright: (Double, Double, Double)) {
         switch agent {
         case .claude: return ((229.5, 102, 25.5), (255, 140.25, 51))
         case .codex: return ((51, 127.5, 255), (127.5, 191.25, 255))
-        case .gemini: return ((48.45, 135.15, 255), (131.07, 183.09, 255))
+        case .gemini: return ((155.55, 114.75, 204), (198.9, 170.85, 234.6))
         }
     }
     /// How far past the outline the halos reach, in DIPs.
@@ -132,7 +131,8 @@ extension Pill {
         let tracing = isOpen
         let phase = clock.truncatingRemainder(dividingBy: tracing ? 5 : 3) / (tracing ? 5 : 3)
         // Two agents at work: the first's colour, then the second's, each held over 30% of a sweep.
-        let tones = (glowAgents.isEmpty ? [.claude] : glowAgents).map(Self.glowColors)
+        let tones = glowWaiting ? [(glow: Self.waiting, bright: Self.waiting)]
+            : (glowAgents.isEmpty ? [.claude] : glowAgents).map(Self.glowColors)
         let toward = tones.count > 1 ? min(1, max(0, (phase - 0.3) / 0.4)) : 0
         let glowTone = Self.mix(tones[0].glow, tones[tones.count - 1].glow, toward)
         let glowBright = Self.mix(tones[0].bright, tones[tones.count - 1].bright, toward)

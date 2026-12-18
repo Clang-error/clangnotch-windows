@@ -15,19 +15,19 @@ struct DoneNotice {
 
 /// Drawn into the body as the open notch is, at the Mac's sizes: 520 pt wide (482 between the top
 /// corners), content 35 pt in from the frame. The first row sits beside the notch (`DonePeekHeader`),
-/// then the check, the session's name over Claude's last words, and the button.
+/// then the check, the session's name over Claude's last words, and the way to the session with
+/// 확인 beside it (only 확인 when no window was found).
 extension Pill {
     static let peekWidth = 482.0
     static let peekFrame = 520.0
     static let peekInset = 35.0
     private static let peekTop = 32.0 + 14
     private static let checkSize = 34.0
-    private static let nameLine = 18.0
-    private static let headlineLine = 15.0
+    private static let nameLine = 16.0
+    private static let headlineLine = 14.0
     private static let buttonHeight = 32.0
     /// The tallest a dropdown gets (the 권한 드롭다운's, at its most).
     static let peekMaxHeight = 330.0
-    static let accent = (10.0, 133.0, 255.0)
 
     /// The content's edges, in DIPs from the window's left.
     var peekLeft: Double { Double(windowWidth) / 2 / scale - Self.peekFrame / 2 + Self.peekInset }
@@ -37,7 +37,7 @@ extension Pill {
     private func headline(_ notice: DoneNotice) -> [String] {
         if let kept = peekLines, kept.id == notice.turn.id, kept.scale == scale { return kept.lines }
         let text = notice.turn.headline ?? L("작업 완료", "Finished")
-        let lines = WinText.wrap(text, .ui(nil), size: 12.5, width: peekRight - textLeft, lines: 2)
+        let lines = WinText.wrap(text, .ui(nil), size: 11.5, width: peekRight - textLeft, lines: 2)
         peekLines = (notice.turn.id, scale, lines)
         return lines
     }
@@ -53,11 +53,20 @@ extension Pill {
     var closeBox: (x: Double, y: Double, w: Double, h: Double) { (peekRight - 22, 16 - 11, 22, 22) }
 
     private func buttonBox(_ notice: DoneNotice) -> (x: Double, y: Double, w: Double, h: Double) {
-        (peekLeft, Self.peekTop + rowHeight(notice) + 18, peekRight - peekLeft, Self.buttonHeight)
+        let ok = okBox(notice)
+        return (peekLeft, Self.peekTop + rowHeight(notice) + 18, (ok.map { $0.x - 8 } ?? peekRight) - peekLeft, Self.buttonHeight)
+    }
+
+    /// 확인 beside the way to the session, at least 96 wide: it folds the dropdown and opens nothing.
+    private func okBox(_ notice: DoneNotice) -> (x: Double, y: Double, w: Double, h: Double)? {
+        guard notice.window != nil else { return nil }
+        let w = max(96, Double(WinText.width(L("확인", "OK"), .ui(.semibold), size: 11.5)) + 28)
+        return (peekRight - w, Self.peekTop + rowHeight(notice) + 18, w, Self.buttonHeight)
     }
 
     func doneHit(_ notice: DoneNotice, x: Double, y: Double) -> DropdownHit? {
         if Self.inside(closeBox, x, y) { return .close }
+        if let ok = okBox(notice), Self.inside(ok, x, y) { return .close }
         if Self.inside(buttonBox(notice), x, y) { return .open }
         return nil
     }
@@ -78,7 +87,7 @@ extension Pill {
         // The first row, either side of the notch: the agent and 완료, then the time and close.
         popIn(age: age, alpha: alpha, box: (peekLeft - 4, 0, width + 8, 32)) {
             draw(AgentIcon.of(notice.agent), x: peekLeft + 6.5, y: 16, size: 13)
-            text(L("완료", "Done"), .ui(.semibold), size: 12, x: peekLeft + 19, clip: 100, y: 16, rgb: Self.accent, alpha: 1)
+            text(L("완료", "Done"), .ui(.semibold), size: 12, x: peekLeft + 19, clip: 100, y: 16, rgb: Pill.done, alpha: 1)
             let close = closeBox
             roundRect(close.x, close.y, close.w, close.h, radius: 11, fill: (Pill.white, 0.08), stroke: nil)
             cross(x: close.x + 11, y: 16)
@@ -99,18 +108,25 @@ extension Pill {
             var x = textLeft
             let label = notice.label, hasTitle = !(label.title ?? "").isEmpty
             if let title = label.title, hasTitle {
-                let w = min(Double(WinText.width(title, .ui(.semibold), size: 15)), peekRight - x)
-                text(title, .ui(.semibold), size: 15, x: x, clip: w + 1, y: y, rgb: Pill.white, alpha: 1)
+                let w = min(Double(WinText.width(title, .ui(.semibold), size: 13)), peekRight - x)
+                text(title, .ui(.semibold), size: 13, x: x, clip: w + 1, y: y, rgb: Pill.white, alpha: 1)
                 x += w + 6
             }
             if !label.folder.isEmpty, x < peekRight {
-                text(label.folder, .ui(hasTitle ? nil : .semibold), size: 15, x: x, clip: peekRight - x, y: y,
-                     rgb: Pill.white, alpha: hasTitle ? 0.7 : 1)
+                text(label.folder, .ui(hasTitle ? nil : .semibold), size: 13, x: x, clip: peekRight - x, y: y,
+                     rgb: Pill.white, alpha: hasTitle ? 0.5 : 1)
             }
             y += Self.nameLine / 2 + 3 + Self.headlineLine / 2
             for line in lines {
-                text(line, .ui(nil), size: 12.5, x: textLeft, clip: peekRight - textLeft, y: y, rgb: Pill.white, alpha: 0.8)
+                text(line, .ui(nil), size: 11.5, x: textLeft, clip: peekRight - textLeft, y: y, rgb: Pill.white, alpha: 0.8)
                 y += Self.headlineLine
+            }
+        }
+
+        // 확인, an outline only.
+        if let ok = okBox(notice) {
+            popIn(age: age, delay: 0.07, alpha: alpha, box: (ok.x - 4, ok.y - 4, ok.w + 8, ok.h + 8)) {
+                ghostButton(L("확인", "OK"), in: ok)
             }
         }
 
@@ -129,7 +145,7 @@ extension Pill {
             let over = hovering(button)
             roundRect(button.x, button.y, button.w, button.h, radius: 10, fill: (Pill.white, over ? 0.18 : 0.12), stroke: nil)
             let title = notice.buttonTitle
-            let titleWidth = Double(WinText.width(title, .ui(.semibold), size: 12.5))
+            let titleWidth = Double(WinText.width(title, .ui(.semibold), size: 11.5))
             let iconWidth = notice.window == nil ? 0 : 13.0
             var left = button.x + (button.w - iconWidth - (iconWidth > 0 ? 5 : 0) - titleWidth) / 2
             let mid = button.y + button.h / 2
@@ -137,12 +153,19 @@ extension Pill {
                 terminalGlyph(x: left, y: mid)
                 left += iconWidth + 5
             }
-            text(title, .ui(.semibold), size: 12.5, x: left, clip: titleWidth + 2, y: mid, rgb: Pill.white, alpha: 1)
+            text(title, .ui(.semibold), size: 11.5, x: left, clip: titleWidth + 2, y: mid, rgb: Pill.white, alpha: 1)
         }
         if lit > 0 {
             layer(box: area, pop) { outline(button, radius: 10, width: 1.5, alpha: 0.75 * lit) }
         }
         opacity = 1
+    }
+
+    /// The Mac's `PeekBarButton(style: .ghost)`: an outline, a faint fill under the cursor, the title at 75%.
+    func ghostButton(_ title: String, in box: (x: Double, y: Double, w: Double, h: Double)) {
+        roundRect(box.x, box.y, box.w, box.h, radius: 10, fill: hovering(box) ? (Pill.white, 0.06) : nil, stroke: (Pill.white, 0.22))
+        let w = Double(WinText.width(title, .ui(.semibold), size: 11.5))
+        text(title, .ui(.semibold), size: 11.5, x: box.x + (box.w - w) / 2, clip: w + 2, y: box.y + box.h / 2, rgb: Pill.white, alpha: 0.75)
     }
 
     /// `NewHighlight`'s swell, `t` seconds after it starts: a spring up (0.25 s, damping 0.55),
@@ -184,7 +207,7 @@ extension Pill {
         let second = hypot(points[2].0 - points[1].0, points[2].1 - points[1].1)
         let drawn = tick * (first + second)
         let reach = Self.checkSize / 2 * 1.2 + 2
-        paint(x - reach, y - reach, reach * 2, reach * 2, rgb: Self.accent) { px, py in
+        paint(x - reach, y - reach, reach * 2, reach * 2, rgb: Pill.done) { px, py in
             let dx = px - cx, dy = py - cy
             var c = 0.0
             if ring > 0 {

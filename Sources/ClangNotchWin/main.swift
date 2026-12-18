@@ -122,10 +122,34 @@ let hookServer = HookServer()
 let claudeUsage = ClaudeUsage()
 let permissions = PermissionQueue()
 let questions = QuestionQueue()
+let chatQuestions = ChatQuestions()
+
+/// Sessions a question hook, or one read from the transcript, waits in.
+func hookedSessions() -> Set<String> {
+    Set(questions.items.map(\.notice.sessionId) + [claudeReadQuestion, claudeWait, codexQuestion].compactMap { $0?.sessionId })
+}
+
+/// Those, and the sessions that asked in chat.
+func askingSessions() -> Set<String> { hookedSessions().union(chatQuestions.items.map(\.sessionId)) }
 
 /// The facts the shared wing layout reads, gathered as the Mac's `closedWingInput` gathers them.
 func wingInput(now: Date) -> ClosedWingInput {
     var input = ClosedWingInput()
+    let asking = askingSessions()
+    /// A session of the agent works that isn't one a question waits in.
+    func worksBeside(_ rows: [(row: SessionRow, at: Date)]) -> Bool { rows.contains { $0.row.working && !asking.contains($0.row.id) } }
+    if settings[.claude] {
+        input.claude.isQuestionWaiting = claude.current?.isAwaitingInput == true || chatQuestions.has(.claude)
+        input.claude.worksBesideQuestion = worksBeside(claude.rows)
+    }
+    if settings[.codex] {
+        input.codex.isQuestionWaiting = codex.current?.pendingInputRequest != nil || chatQuestions.has(.codex)
+        input.codex.worksBesideQuestion = worksBeside(codex.rows)
+    }
+    if settings[.gemini] {
+        input.gemini.isQuestionWaiting = chatQuestions.has(.gemini)
+        input.gemini.worksBesideQuestion = worksBeside(gemini.rows)
+    }
     if settings[.claude], let state = claude.current {
         let tool: (ClaudeToolExecution) -> ClosedWingInput.Tool = {
             .init(name: $0.displayName, isRunning: $0.isRunning, duration: $0.isRunning ? "" : $0.formattedDuration)
@@ -136,9 +160,9 @@ func wingInput(now: Date) -> ClosedWingInput {
         if !state.isThinking, let recent = state.recentTools.first, let end = recent.endTime, now.timeIntervalSince(end) < 5 {
             input.claude.recentTool = tool(recent)
         }
-        input.claude.isQuestionWaiting = state.isAwaitingInput
         input.claude.iconCount = 1
-        input.claude.turnStart = state.turnStartTime
+        // Subagents running on after the turn: their time.
+        input.claude.turnStart = state.turnStartTime ?? claude.subagentStart
     }
     if settings[.codex], let state = codex.current {
         let tool: (CodexToolExecution) -> ClosedWingInput.Tool = {
@@ -150,7 +174,6 @@ func wingInput(now: Date) -> ClosedWingInput {
         if !state.isThinking, let recent = state.recentTools.first, let end = recent.endTime, now.timeIntervalSince(end) < 5 {
             input.codex.recentTool = tool(recent)
         }
-        input.codex.isQuestionWaiting = state.pendingInputRequest != nil
         input.codex.iconCount = 1
         input.codex.turnStart = state.turnStartTime
     }
@@ -191,6 +214,7 @@ func demoInput(_ t: Double, start: Date) -> ClosedWingInput {
         if !tool.isEmpty { input.claude.activeTool = .init(name: tool) }
     }
     if done { input.done = .claude }
+    input.claude.isQuestionWaiting = chatQuestions.has(.claude)
     let codexTools = ["Shell", "Read", "Edit", "Search"]
     input.codex.isActive = true
     input.codex.isWorking = true
@@ -202,6 +226,32 @@ func demoInput(_ t: Double, start: Date) -> ClosedWingInput {
     input.gemini.iconCount = 1
     input.gemini.turnStart = start.addingTimeInterval(-15)
     return input
+}
+
+/// `--demo-drop chat` or `--demo-drop done` brings that dropdown down in the demo, to look at it;
+/// `--demo-drop wing` leaves the chat question in the wings.
+let demoDrop = CommandLine.arguments.firstIndex(of: "--demo-drop")
+    .flatMap { CommandLine.arguments.indices.contains($0 + 1) ? CommandLine.arguments[$0 + 1] : nil }
+var demoDropped = false
+func dropDemo(now: Date) {
+    guard demo, !demoDropped, now.timeIntervalSince(launched) > 1.5 else { return }
+    demoDropped = true
+    let label = SessionLabel(title: "Upload retries", folder: "orbit-api")
+    switch demoDrop {
+    case "chat", "wing":
+        let turn = CompletedTurn(sessionId: "orbit", answer: "업로드 재시도를 넣었습니다.\n\n어느 쪽으로 갈지 골라 주세요.\n1. 지수 백오프로 세 번\n2. 고정 간격으로 다섯 번",
+                                 elapsed: 42)
+        if let item = chatQuestions.evaluate(turn, agent: .claude, asksByHook: false, label: label,
+                                             goTitle: L("터미널 열기", "Open terminal"), now: now) {
+            if demoDrop == "wing" { item.folded = true } else { pill.drop(.chat(item), now: now) }
+        }
+    case "done":
+        let turn = CompletedTurn(sessionId: "orbit", answer: "업로드 클라이언트에 재시도를 넣고 테스트를 돌렸습니다.", elapsed: 42)
+        pill.drop(.done(DoneNotice(turn: turn, agent: .claude, label: label, window: GetDesktopWindow(),
+                                   buttonTitle: L("터미널 열기", "Open terminal"), at: now)), now: now)
+    default:
+        break
+    }
 }
 
 /// The demo's sessions: Claude's follows the wings with two subagents under it, Codex and
@@ -269,11 +319,19 @@ func record(_ rows: [SessionRow], now: Date) {
     }
 }
 
-/// A finished session: the 완료 드롭다운, unless its window is in front or the notch is open.
+/// A finished session: the 확인 필요 드롭다운 when it ended on a question in chat, else the 완료
+/// 드롭다운; neither drops while its window is in front or the notch is open.
 func finished(_ turn: CompletedTurn, agent: ClosedWingAgent, now: Date) {
+    let window = SessionWindow.find(session: turn.sessionId)
+    if let asked = chatQuestions.evaluate(turn, agent: agent, asksByHook: hookedSessions().contains(turn.sessionId),
+                                          label: label(for: turn.sessionId), goTitle: goTitle(turn.sessionId), now: now) {
+        // Its chime comes with the other questions' (`followAttention`).
+        asked.folded = pill.isOpen || SessionWindow.isInFront(window)
+        trace?.write(Data("\(ISO8601DateFormatter().string(from: now)) chat question \(asked.sessionId.prefix(8)) folded \(asked.folded) | \(asked.question) | \(asked.choices.count) choices\n".utf8))
+        return
+    }
     guard !pill.isOpen else { return }
     Sounds.play(.done)
-    let window = SessionWindow.find(session: turn.sessionId)
     if SessionWindow.isInFront(window) {
         doneFlashAt = now
         doneFlashAgent = agent
@@ -281,7 +339,8 @@ func finished(_ turn: CompletedTurn, agent: ClosedWingAgent, now: Date) {
     }
     let title = window == nil ? L("확인", "OK") : goTitle(turn.sessionId)
     let notice = DoneNotice(turn: turn, agent: agent, label: label(for: turn.sessionId), window: window, buttonTitle: title, at: now)
-    if permissions.first != nil || questions.first != nil || claudeReadQuestion != nil || codexQuestion != nil {
+    if permissions.first != nil || questions.first != nil || claudeReadQuestion != nil || codexQuestion != nil
+        || chatQuestions.shown != nil {
         pendingDone = notice
     } else {
         dropDone(notice, now: now)
@@ -342,7 +401,7 @@ SettingsWindow.shared.status = accountStatus
 SettingsWindow.shared.changed = { setting in
     switch setting {
     case .claude, .claudeHooks, .codex, .codexAnswers, .gemini: if !demo { hooksFollowSettings() }
-    case .keepInFullScreen, .notchLiquidGlass, .claudeUsage, .claudeUsageOnMac, .codexUsage, .geminiUsage, .allowFlagged, .allowUnread,
+    case .keepInFullScreen, .notchLiquidGlass, .detectChatQuestions, .claudeUsage, .claudeUsageOnMac, .codexUsage, .geminiUsage, .allowFlagged, .allowUnread,
          .checkForUpdates, .sounds, .muteWhenLocked: break
     }
 }
@@ -527,6 +586,16 @@ func followCodexQuestion(now: Date) {
     codexQuestion = notice
 }
 
+/// A chat question goes once its session works again, leaves the list, or a question hook takes it.
+func followChatQuestions() {
+    guard settings[.detectChatQuestions] else {
+        chatQuestions.clearAll()
+        return
+    }
+    let rows = (settings[.claude] ? claude.rows : []) + (settings[.codex] ? codex.rows : []) + (settings[.gemini] ? gemini.rows : [])
+    chatQuestions.sync(listed: Set(rows.map(\.row.id)), working: Set(rows.filter(\.row.working).map(\.row.id)), hooked: hookedSessions())
+}
+
 /// What waits on the user, by key: a permission request each, a question one per session (the
 /// hook's and the transcript's are the same question). nil until the first pass, which stays quiet.
 var chimed: Set<String>?
@@ -538,16 +607,16 @@ var remindAt: Date?
 /// permission only while the notch is closed), again every 답변 대기 시 다시 알림 minutes while
 /// the same sessions wait and the notch is closed.
 func followAttention(now: Date) {
-    let asked = questions.items.map(\.notice) + [claudeReadQuestion, claudeWait, codexQuestion].compactMap { $0 }
+    let asked = askingSessions()
     let requests = permissions.items.map(\.notice)
     if let chimed,
-       asked.contains(where: { !chimed.contains("q" + $0.sessionId) })
+       asked.contains(where: { !chimed.contains("q" + $0) })
         || (!pill.isOpen && requests.contains { !chimed.contains("p" + $0.id.uuidString) }) {
         Sounds.play(.attention)
     }
-    chimed = Set(requests.map { "p" + $0.id.uuidString } + asked.map { "q" + $0.sessionId })
+    chimed = Set(requests.map { "p" + $0.id.uuidString } + asked.map { "q" + $0 })
 
-    var waiting = Set(requests.map(\.sessionId) + asked.map(\.sessionId))
+    var waiting = Set(requests.map(\.sessionId)).union(asked)
     if settings[.claude] { waiting.formUnion(claude.permissionSessions) }
     pill.waitingCount = waiting.count
     let minutes = settings.attentionReminderMinutes
@@ -570,6 +639,8 @@ func followNeeds() {
         pill.needs = .permission(first, go: goTitle(first.sessionId))
     } else if let question = questions.first ?? claudeReadQuestion ?? claudeWait ?? codexQuestion {
         pill.needs = .question(question)
+    } else if let item = chatQuestions.items.first {
+        pill.needs = .chat(item)
     } else if settings[.claude], let id = claude.permissionSessions.first {
         pill.needs = .claudePrompt(sessionId: id, go: goTitle(id))
     } else {
@@ -615,14 +686,33 @@ func clickNeeds(_ hit: Pill.NeedsHit, now: Date) {
             guard notice.picks[notice.step]?.isEmpty == false else { break }
             if notice.step < notice.questions.count - 1 { notice.step += 1 } else { answer(notice) }
         }
+    case .chat(let item)?:
+        switch hit {
+        case .close: chatQuestions.dismiss(item)
+        case .open: openChatSession(item)
+        default: break
+        }
     case nil:
         break
     }
     followNeeds()
 }
 
-/// The 권한 드롭다운 for the oldest request, else the 질문 드롭다운; when the last one goes, a Done
-/// that waited or the fold. The open notch shows none: they come down once it closes.
+/// The way to a chat question's session: its window comes forward and the question waits in the
+/// wings; with no window to go to, it is only acknowledged and goes.
+func openChatSession(_ item: ChatQuestion) {
+    guard let window = SessionWindow.find(session: item.sessionId) else {
+        chatQuestions.dismiss(item)
+        return
+    }
+    item.folded = true
+    pill.close()
+    SessionWindow.focus(window)
+}
+
+/// The 권한 드롭다운 for the oldest request, else the 질문 드롭다운, else the 확인 필요 드롭다운; when
+/// the last one goes, a Done that waited or the fold. The open notch shows none: they come down once
+/// it closes.
 func updateDropdown(now: Date) {
     pill.permissionCount = permissions.items.count
     guard !pill.isOpen else { return }
@@ -635,6 +725,11 @@ func updateDropdown(now: Date) {
         if pill.peekDown, case .question(let shown) = pill.peek, shown === question { return }
         if pill.peekDown, case .done(let notice) = pill.peek { pendingDone = notice }
         pill.drop(.question(question), now: now)
+        peekFoldAt = nil
+    } else if let item = chatQuestions.shown {
+        if pill.peekDown, case .chat(let shown) = pill.peek, shown === item { return }
+        if pill.peekDown, case .done(let notice) = pill.peek { pendingDone = notice }
+        pill.drop(.chat(item), now: now)
         peekFoldAt = nil
     } else if pill.peekDown, pill.holdsRequest {
         if let pending = pendingDone, now.timeIntervalSince(pending.at) < 60 {
@@ -739,6 +834,15 @@ while true {
                     break
                 }
                 updateDropdown(now: now)
+            case .chat(let item):
+                switch hit {
+                case .close, .clearNotice: chatQuestions.dismiss(item)
+                case .confirm: item.confirming = true
+                case .closeOnly: item.folded = true
+                case .open: openChatSession(item)
+                default: break
+                }
+                updateDropdown(now: now)
             case nil:
                 break
             }
@@ -762,6 +866,10 @@ while true {
         }
     }
     followTyping(now: now)
+    // 알림도 지우기 and 창만 닫기 fold back to 확인 when the cursor leaves them.
+    if pill.peekDown, case .chat(let item) = pill.peek, item.confirming, let pair = pill.chatPairBox(item), !pill.hovering(pair) {
+        item.confirming = false
+    }
     // Three lines a notch, down for a turn toward the user; a touchpad's small turns add up.
     if wheel != 0 {
         let lines = -wheel / 40
@@ -798,6 +906,7 @@ while true {
         pill.followDpi()
         Motion.read()
         pill.hidden = !settings[.keepInFullScreen] && FullScreen.covers(pill.hwnd)
+        pill.keepOnTop()
         pill.liquidGlass = settings[.notchLiquidGlass]
         if !demo, updater.poll(now: now, automatic: settings[.checkForUpdates]) { SettingsWindow.shared.refresh() }
         if pill.hidden, pill.isOpen { pill.close() }
@@ -838,6 +947,7 @@ while true {
             followClaudeWait(now: now)
             followClaudeReadQuestion(now: now)
             followCodexQuestion(now: now)
+            followChatQuestions()
             permissions.poll(now: now) { claude.toolLanded(in: $0.sessionId, tool: $0.toolName, since: $0.receivedAt) }
             updateDropdown(now: now)
             followAttention(now: now)
@@ -854,6 +964,7 @@ while true {
                 finished(done, agent: .gemini, now: now)
             }
         }
+        if demo { dropDemo(now: now) }
         var input = demo ? demoInput(now.timeIntervalSince(launched), start: launched) : wingInput(now: now)
         let wanted = ClosedWingLayout(input)
         input.shownLabel = labelPace.follow(wanted.sourceLabel, hasContent: wanted.hasAnyContent, now: now)
@@ -865,8 +976,14 @@ while true {
         let glowing = [input.codex.isWorking ? ClosedWingAgent.codex : nil, input.claude.isWorking ? .claude : nil,
                        input.gemini.isWorking ? .gemini : nil].compactMap { $0 }
         if !glowing.isEmpty { pill.glowAgents = glowing }
+        pill.glowWaiting = pill.peekDown && pill.holdsRequest
         let rows = (settings[.claude] ? claude.rows : []) + (settings[.codex] ? codex.rows : []) + (settings[.gemini] ? gemini.rows : [])
-        pill.sessions = demo ? demoRows(input, now: now) : rows.sorted { $0.at > $1.at }.map(\.row)
+        let asking = askingSessions().union(permissions.items.map(\.notice.sessionId))
+        pill.sessions = demo ? demoRows(input, now: now) : rows.sorted { $0.at > $1.at }.map {
+            var row = $0.row
+            row.waiting = row.waiting || asking.contains(row.id)
+            return row
+        }
         followNeeds()
         pill.limits = demo ? demoLimits(now) : [
             settings[.claude] && settings[.claudeUsage] ? claudeUsage.limits(now: now) : nil,

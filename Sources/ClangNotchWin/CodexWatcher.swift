@@ -86,7 +86,8 @@ final class CodexWatcher {
                 activity = (state.lastUserPrompt ?? "").split(separator: "\n").first.map(String.init) ?? ""
             }
             let row = SessionRow(id: id, agent: .codex, name: Self.folder(watched.session.cwd), model: ModelName.short(state.model),
-                                 app: Self.app(watched.session), activity: activity, working: state.isActive)
+                                 app: Self.app(watched.session), activity: activity, working: state.isActive,
+                                 waiting: state.pendingInputRequest != nil)
             return (row, state.lastUpdateTime ?? watched.session.timestamp)
         }
     }

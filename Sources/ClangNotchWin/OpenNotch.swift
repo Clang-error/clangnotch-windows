@@ -13,6 +13,8 @@ struct SessionRow: Equatable {
     /// What it does now, or its title when quiet.
     let activity: String
     let working: Bool
+    /// A question or a permission request waits on the user in it.
+    var waiting = false
     /// Claude's subagents at work, oldest first: the 서브에이전트 줄 under it.
     var subagents: [ClaudeSubagent] = []
 }
@@ -207,21 +209,28 @@ extension Pill {
         opacity = 1
     }
 
+    /// The Mac's session row: the name strong, the model and the app small and grey beside it; under
+    /// it what the session does, after a dot in the agent's colour while it works, in the waiting
+    /// colour while it waits, dim when quiet.
     private func draw(_ row: SessionRow, left: Double, right: Double, top: Double) {
         draw(AgentIcon.of(row.agent), x: left + 22, y: top + Self.rowHeight / 2, size: 16)
-        let ink = row.agent == .claude ? Self.clay : Pill.tone(row.agent)
         let textLeft = left + 44, nameMid = top + 18
         let nameWidth = min(Double(WinText.width(row.name, .ui(.semibold), size: 13)), (right - textLeft) * 0.5)
-        text(row.name, .ui(.semibold), size: 13, x: textLeft, clip: nameWidth + 1, y: nameMid, rgb: Pill.white, alpha: 0.95)
-        var x = textLeft + nameWidth + 8
-        if let model = row.model {
-            x += chip(model, x: x, y: nameMid, rgb: ink, filled: true) + 6
+        text(row.name, .ui(.semibold), size: 13, x: textLeft, clip: nameWidth + 1, y: nameMid, rgb: Pill.white, alpha: 1)
+        var x = textLeft + nameWidth + 6
+        for note in [row.model, row.app].compactMap({ $0 }) where x < right - 14 {
+            let w = Double(WinText.width(note, .ui(.medium), size: 10.5))
+            text(note, .ui(.medium), size: 10.5, x: x, clip: min(w + 1, right - 14 - x), y: nameMid, rgb: Pill.white, alpha: 0.5)
+            x += w + 6
         }
-        if let app = row.app {
-            _ = chip(app, x: x, y: nameMid, rgb: Pill.white, filled: false)
+        var activityLeft = textLeft
+        let waits = row.waiting
+        if row.working, !waits {
+            dot(x: textLeft + 2.5, y: top + 38, radius: 2.5, rgb: Pill.tone(row.agent), alpha: 1)
+            activityLeft += 10
         }
-        text(row.activity, .ui(nil), size: 12, x: textLeft, clip: right - 14 - textLeft, y: top + 38,
-             rgb: row.working ? ink : Pill.white, alpha: row.working ? 0.95 : 0.55)
+        text(row.activity, .ui(nil), size: 11.5, x: activityLeft, clip: right - 14 - activityLeft, y: top + 38,
+             rgb: waits ? Pill.waiting : Pill.white, alpha: waits ? 1 : row.working ? 0.86 : 0.58)
     }
 
     private static let orange = (255.0, 149.0, 0.0)
@@ -316,14 +325,6 @@ extension Pill {
             let u = px / s - x, v = py / s - (y + 2)
             return u >= 1.5 && v >= 0 && v <= 4.5 && u <= 5.5 - v * 0.6 ? 1 : 0
         }
-    }
-
-    /// A small capsule with a word in it; returns its width.
-    private func chip(_ label: String, x: Double, y: Double, rgb: (Double, Double, Double), filled: Bool) -> Double {
-        let w = Double(WinText.width(label, .ui(.medium), size: 11)) + 14
-        roundRect(x, y - 9, w, 18, radius: 5, fill: filled ? (rgb, 0.16) : nil, stroke: filled ? nil : (Pill.white, 0.25))
-        text(label, .ui(.medium), size: 11, x: x + 7, clip: w - 7, y: y, rgb: rgb, alpha: filled ? 1 : 0.75)
-        return w
     }
 
     // MARK: Shapes

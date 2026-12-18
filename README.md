@@ -26,6 +26,7 @@ Early (0.2.2): it supports the Mac app's agent features so far.
 | Claude Code, Codex, Gemini status | ✓ | ✓ |
 | Done dropdown, go to the session's terminal | ✓ | ✓ |
 | Answer permissions and questions, typed answers | ✓ | ✓ |
+| Questions asked in chat | ✓ | ✓ |
 | Risky and long commands marked before Allow | ✓ | ✓ |
 | 5-hour and weekly limits with pace | ✓ | ✓ |
 | Sessions list | ✓ | ✓ |
@@ -63,10 +64,11 @@ Requires Windows 10 1803 or later.
 
 - Live status for Claude Code, Codex and Gemini (Antigravity CLI), read from `~/.claude/projects`, `~/.codex/sessions` and `~/.gemini`
 - The closed notch shows the tool that's running in its wings, then Done when a session ends
-- When a session ends, the first line of the reply and how long it took drop down, with a button to go to the terminal it runs in
+- When a session ends, the first line of the reply and how long it took drop down, with a button to go to the terminal it runs in and OK to close it
 - Answer permission requests and `AskUserQuestion` questions from the notch, choices or a typed answer. Codex app questions can be answered from it too (a setting)
 - Risky commands (PowerShell and cmd included) are marked before you allow them, and a long command opens in full first
 - A Claude session waiting on you (an MCP input, a background agent) drops down too
+- A reply that ends with a question drops down as Needs reply and shows in the NEEDS YOU card (a setting)
 - Open the notch for 5-hour and weekly limits for Claude, Codex and Gemini, with where each is heading by its reset, and the sessions list. Click a session to go to its terminal
 - Liquid Glass or a plain tint behind the open notch and its dropdowns
 - Hides over full-screen apps, or stays (a setting). Follows Windows' animation setting

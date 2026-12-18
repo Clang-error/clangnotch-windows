@@ -13,8 +13,7 @@ struct PermissionLine {
 }
 
 extension Pill {
-    private static let claude = (230.0, 102.0, 25.0)
-    static let warning = (255.0, 107.0, 92.0)
+    static let warning = Pill.danger
     private static let bodyTop = 32.0 + 6
     private static let toolRow = 18.0
     private static let riskRow = 22.0
@@ -141,7 +140,7 @@ extension Pill {
         let layout = layout(notice)
         guard let note = layout.note else { return nil }
         let y = layout.boxTop + 8 + Double(layout.lines.count) * Self.detailLine + 2
-        return (peekLeft + 11, y - 2, Double(WinText.width(note, .ui(.semibold), size: 10)) + 4, Self.noteLine + 4)
+        return (peekLeft + 11, y - 2, Double(WinText.width(note, .ui(.semibold), size: 10.5)) + 4, Self.noteLine + 4)
     }
 
     func permissionHit(_ notice: PermissionNotice, x: Double, y: Double) -> DropdownHit? {
@@ -165,11 +164,11 @@ extension Pill {
         // The tool and its folder.
         popIn(age: age, alpha: alpha, box: (peekLeft - 2, Self.bodyTop - 2, width + 4, Self.toolRow + 4)) {
             let toolMid = Self.bodyTop + Self.toolRow / 2
-            let toolWidth = min(Double(WinText.width(notice.toolName, .ui(.semibold), size: 13.5)), width)
-            text(notice.toolName, .ui(.semibold), size: 13.5, x: peekLeft, clip: toolWidth + 1, y: toolMid, rgb: Pill.white, alpha: 1)
+            let toolWidth = min(Double(WinText.width(notice.toolName, .ui(.semibold), size: 13)), width)
+            text(notice.toolName, .ui(.semibold), size: 13, x: peekLeft, clip: toolWidth + 1, y: toolMid, rgb: Pill.white, alpha: 1)
             let folderX = peekLeft + toolWidth + 6
             if folderX < peekRight {
-                text(notice.folder, .ui(nil), size: 12, x: folderX, clip: peekRight - folderX, y: toolMid, rgb: Pill.white, alpha: 0.5)
+                text(notice.folder, .ui(nil), size: 11, x: folderX, clip: peekRight - folderX, y: toolMid, rgb: Pill.white, alpha: 0.5)
             }
         }
 
@@ -177,10 +176,10 @@ extension Pill {
         opacity = alpha
         var y = layout.riskTop
         for risk in notice.risks {
-            let w = min(Double(WinText.width(risk.reason, .ui(.semibold), size: 11.5)) + 18 + 14, width)
+            let w = min(Double(WinText.width(risk.reason, .ui(.semibold), size: 11)) + 18 + 14, width)
             roundRect(peekLeft, y, w, Self.riskRow, radius: Self.riskRow / 2, fill: (Self.warning, 0.16), stroke: nil)
             warningGlyph(x: peekLeft + 9, y: y + Self.riskRow / 2)
-            text(risk.reason, .ui(.semibold), size: 11.5, x: peekLeft + 9 + 14, clip: w - 23, y: y + Self.riskRow / 2,
+            text(risk.reason, .ui(.semibold), size: 11, x: peekLeft + 9 + 14, clip: w - 23, y: y + Self.riskRow / 2,
                  rgb: Self.warning, alpha: 1)
             y += Self.riskRow + 4
         }
@@ -207,8 +206,8 @@ extension Pill {
                 if open, layout.lines.count > layout.visible { drawScrollMark(layout, first: first) }
                 if let note = layout.note, !note.isEmpty {
                     let link = expandBox(notice) != nil
-                    text(note, .ui(.semibold), size: 10, x: peekLeft + 11, clip: width - 22, y: line - Self.detailLine / 2 + 2 + Self.noteLine / 2,
-                         rgb: link ? Self.claude : Pill.white, alpha: link ? 1 : 0.5)
+                    text(note, .ui(.semibold), size: 10.5, x: peekLeft + 11, clip: width - 22, y: line - Self.detailLine / 2 + 2 + Self.noteLine / 2,
+                         rgb: Pill.white, alpha: link ? 0.7 : 0.5)
                 }
             }
         }
@@ -233,7 +232,7 @@ extension Pill {
         draw(AgentIcon.claude, x: peekLeft + 6.5, y: 16, size: 13)
         let title = L("권한", "Permission")
         let titleWidth = Double(WinText.width(title, .ui(.semibold), size: 12))
-        text(title, .ui(.semibold), size: 12, x: peekLeft + 19, clip: titleWidth + 2, y: 16, rgb: Self.claude, alpha: 1)
+        text(title, .ui(.semibold), size: 12, x: peekLeft + 19, clip: titleWidth + 2, y: 16, rgb: Pill.waiting, alpha: 1)
         if permissionCount > 1 {
             text("1/\(permissionCount)", .ui(.medium), size: 11, x: peekLeft + 19 + titleWidth + 6, clip: 40, y: 16,
                  rgb: Pill.white, alpha: 0.5)
@@ -259,10 +258,11 @@ extension Pill {
         label(L("거부", "Deny"), in: deny, alpha: 1, glyph: false)
         if canAllow(notice) {
             let left = max(0, Self.waitLimitLeft(notice, now: now))
-            roundRect(allow.x, allow.y, allow.w, allow.h, radius: 10, fill: (Self.accent, 0.35), stroke: nil)
+            roundRect(allow.x, allow.y, allow.w, allow.h, radius: 10, fill: (Pill.white, 0.12), stroke: nil)
             // The time left as a bar that runs out from the right.
             let shown = opacity
-            paint(allow.x, allow.y, allow.w, allow.h, rgb: Self.accent) { [scale] px, py in
+            opacity = shown * 0.26
+            paint(allow.x, allow.y, allow.w, allow.h, rgb: Pill.white) { [scale] px, py in
                 let edge = (allow.x + allow.w * left / PermissionQueue.waitLimit) * scale
                 guard px <= edge else { return 0 }
                 let s = scale, r = 10 * s, cx = (allow.x + allow.w / 2) * s, cy = (allow.y + allow.h / 2) * s
@@ -285,7 +285,7 @@ extension Pill {
 
     /// A button's words, centred, with the terminal glyph before them when asked.
     private func label(_ title: String, in box: (x: Double, y: Double, w: Double, h: Double), alpha: Double, glyph: Bool) {
-        let width = Double(WinText.width(title, .ui(.semibold), size: 12.5))
+        let width = Double(WinText.width(title, .ui(.semibold), size: 11.5))
         let total = width + (glyph ? 13 + 5 : 0)
         var x = box.x + (box.w - total) / 2
         let mid = box.y + box.h / 2
@@ -296,7 +296,7 @@ extension Pill {
             opacity = shown
             x += 13 + 5
         }
-        text(title, .ui(.semibold), size: 12.5, x: x, clip: width + 2, y: mid, rgb: Pill.white, alpha: alpha)
+        text(title, .ui(.semibold), size: 11.5, x: x, clip: width + 2, y: mid, rgb: Pill.white, alpha: alpha)
     }
 
     /// SF Symbols' "exclamationmark.triangle.fill", 11 pt: a warm triangle with the mark cut out.
