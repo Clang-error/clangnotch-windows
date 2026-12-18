@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Clang-error/clangnotch/main/icon.png" width="128" alt="ClangNotch 아이콘">
+  <img src="https://raw.githubusercontent.com/Clang-error/clangnotch/main/assets/icon.png" width="128" alt="ClangNotch 아이콘">
 </p>
 
 <h1 align="center">ClangNotch for Windows</h1>

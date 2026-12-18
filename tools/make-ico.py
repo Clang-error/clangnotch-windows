@@ -1,4 +1,4 @@
-"""ClangNotch.ico for the installer and its shortcuts, from the Mac app's icon.png.
+"""ClangNotch.ico for the installer and its shortcuts, from the Mac app's assets/icon.png.
 
 Run on a Mac (it resizes with sips): python3 -I tools/make-ico.py
 Each size is stored as PNG inside the .ico, which Windows reads since Vista.
@@ -6,7 +6,7 @@ Each size is stored as PNG inside the .ico, which Windows reads since Vista.
 import pathlib, struct, subprocess, tempfile
 
 root = pathlib.Path(__file__).resolve().parent.parent
-source = root / "external" / "clangnotch" / "icon.png"
+source = root / "external" / "clangnotch" / "assets" / "icon.png"
 target = root / "installer" / "ClangNotch.ico"
 sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
 
